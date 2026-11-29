@@ -27,9 +27,10 @@ async function start(){
   const {tiles,recenter,persist,setDrawDistance}=stream;
   function remember(changes){undo.push(changes);if(undo.length>100)undo.shift();redo.length=0;}
   let shotEye=cam.eye;
-  const destruction=createDestruction(stream,edits,(x,y,z)=>!overlaps(cam.eye,[x,y,z]),remember,notice,{onRollback(){
-    cam.eye=shotEye;viewEye=shotEye;cam.vy=0;cam.grounded=false;
-  }});
+  const destruction=createDestruction(stream,edits,(x,y,z)=>!overlaps(cam.eye,[x,y,z]),remember,notice,{
+    onRollback(){cam.eye=shotEye;viewEye=shotEye;cam.vy=0;cam.grounded=false;},
+    onBlast(cell,radius){wildlife.startle(cell.map(v=>(v+.5)/SCALE),radius/SCALE);}
+  });
   const read=(x,y,z)=>destruction.rubbleAt(x,y,z)??stream.read(x,y,z);
   const wildlife=createWildlife(read);
   const debug=$('debug'), distanceSelect=$('drawDistance');

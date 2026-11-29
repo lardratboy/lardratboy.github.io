@@ -214,7 +214,9 @@ function stepSparks(sparks,dt){
 
 // A shot previews its crater in the stream immediately. One multi-tile save
 // commits the final crater and all deposits, so reload cannot strand a half-shot.
-export function createDestruction(stream,edits,canPlace,onCommit,notify,{random=Math.random,onRollback=()=>{}}={}){
+export function createDestruction(stream,edits,canPlace,onCommit,notify,{
+  random=Math.random,onRollback=()=>{},onBlast=()=>{}
+}={}){
   let job=null;
 
   function start(target){
@@ -290,6 +292,7 @@ export function createDestruction(stream,edits,canPlace,onCommit,notify,{random=
     Object.assign(job,{removed,read,deposit,deposits,changes,cutTiles,phase:'carving',rigid,bodies,sparks,impactBursts:0,waited:0,
       buffer:new Float32Array((removed.length+maxSparks)*RUBBLE_STRIDE)});
     stream.previewRemovals(removed);
+    onBlast(target.cell,shot.radius);
     notify(`Scattering ${removed.length} voxels`);
   }
 
