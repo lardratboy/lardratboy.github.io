@@ -42,6 +42,14 @@
   RGBA PNG, air the transparent pixels. The overlay texture is RGBA: a
   ghost cell's own colour, so a custom brush shows as itself before the
   click (alpha 255 paint, 1 air, 128 a pick-up's selection).
+
+  COLOUR IS RGB666 (2026-11-28): paint-core's cellRgb snaps every colour
+  to the viewer's 64 levels a channel, so the picker, the hex box, the
+  palette, the eyedropper, pasted and loaded images and opened files all
+  give six-bit colours, and files save at six bits. EXTRUDE (the same day):
+  Alt+⇧↑↓ or the plane's extrude buttons carry the layer's voxels through
+  n layers (paint-core's extrudeLayer), and the brush's depth puts every
+  stroke on that many layers going away from the eye (applyDeep).
 -->
 <style>
   :root {
@@ -122,7 +130,7 @@
     <div id="toast"></div>
   </div>
   <aside id="side">
-    <h2>Colour <span id="hexOut"></span></h2>
+    <h2>Colour · RGB666 <span id="hexOut" title="The colour's six-bit levels, 0–63 a channel: the stream viewer's"></span></h2>
     <div class="row">
       <div id="current" title="Pick any colour"><input type="color" id="picker" aria-label="Colour"></div>
       <div class="grow">
@@ -170,6 +178,9 @@
     </div>
     <input type="file" id="pngInput" accept="image/*" hidden>
     <div class="row"><input type="range" id="size" min="1" max="32" value="1" aria-label="Built-in brush size"></div>
+    <div class="row" title="Every stroke on this many layers, going away from you (the plane's layer first)">
+      <span style="color:var(--dim)">depth</span><input type="range" id="depth" min="1" max="32" value="1" aria-label="Brush depth"><span id="depthOut" style="min-width:2ch;text-align:right">1</span>
+    </div>
     <div class="row">
       <div class="seg"><button class="b" id="round">Round</button><button class="b" id="square">Square</button></div>
       <label title="Rectangles and ellipses filled"><input type="checkbox" id="filled"> filled shapes</label>
@@ -189,6 +200,12 @@
       <button class="b" id="copyDown" title="Copy this layer to the one below and move there (Alt+↓)">copy ↓</button>
       <button class="b" id="copyUp" title="Copy this layer to the one above and move there (Alt+↑)">copy ↑</button>
       <button class="b" id="clear" title="Clear this layer (Delete)">clear</button>
+    </div>
+    <div class="row" title="Carry this layer's voxels into the next n layers, keeping what's there where it has air (Alt+⇧↑ ↓)">
+      <span style="color:var(--dim)">extrude</span>
+      <input type="number" id="extrudeN" min="1" max="255" value="4" aria-label="Layers to extrude">
+      <button class="b" id="extrudeDown" title="Extrude down (Alt+⇧↓)">↓</button>
+      <button class="b" id="extrudeUp" title="Extrude up (Alt+⇧↑)">↑</button>
     </div>
     <div class="row">
       <label title="Hide voxels beyond the plane on your side (C)"><input type="checkbox" id="cut"> cut away</label>
@@ -230,7 +247,7 @@
         <kbd>⇧ click</kbd><span>draw: a straight line from the last point · shapes: square</span>
         <kbd>Alt click</kbd><span>eyedropper with any tool</span>
         <kbd>[ ]</kbd><span>built-in brush size</span>
-        <kbd>↑ ↓</kbd><span>move the plane (⇧ by 8, Alt copies the layer along)</span>
+        <kbd>↑ ↓</kbd><span>move the plane (⇧ by 8, Alt copies the layer along, Alt+⇧ extrudes it n layers)</span>
         <kbd>⇧X ⇧Y ⇧Z</kbd><span>plane axis, turned about the cell under the pointer</span>
         <kbd>F</kbd><span>plane onto the face under the pointer (⇧: through that voxel)</span>
         <kbd>V</kbd><span>look at the plane head-on</span>
@@ -256,7 +273,7 @@ import {
   stampOf, createFootprint, strokeLine, constrain, shapeCells, floodCells,
   createStroke, applyCells, endStroke, createHistory, copySlice, clearSlice, planeOfFace,
   imageFlip, createBrush, placeHandle, brushCount, pickUp, brushStamp, flipX, flipY, rotate, stretch, halve, fitBrush,
-  brushToRGBA, brushFromRGBA,
+  brushToRGBA, brushFromRGBA, levelsOf, extrudeLayer, applyDeep,
 } from './paint-core.js';
 
 const $ = id => document.getElementById(id);
@@ -275,6 +292,8 @@ const state = {
   colour: cellOfHex('#e5533d'), recent: [], cut: false, showPlane: true, onion: true, edges: true,
   // DPaint's custom brush (null: the built-in round or square one), the last one, the mode and the handle.
   custom: null, lastCustom: null, mode: 'matte', handleMode: 'centre',
+  // Extrude: the brush's depth (layers a stroke covers) and how many layers the layer extrude carries.
+  depth: 1, extrudeN: 4,
 };
 let grid = null, plane = createPlane(1, 0), history = createHistory(), unsaved = false, fileBase = null;
 
@@ -764,6 +783,10 @@ function fillCells(u, v){
   return fp.cells;
 }
 let drag = null, lastPaint = null;
+/* A tool's cells on the brush's depth of layers, from the plane's going away
+   from the eye (from either view: the 3D camera decides which side is near). */
+const depthDir = () => -cutSide(plane, eyeOf());
+const deep = (stroke, cells, op) => applyDeep(stroke, plane, cells, op, state.colour, state.depth, depthDir());
 function commit(stroke){
   const e = endStroke(stroke);
   if (e){ history.push(e); unsaved = true; }
@@ -804,13 +827,13 @@ function toolDown(uv, ray, ev){
   }
   if (state.tool === 'brush' || state.tool === 'eraser'){
     const stroke = createStroke(grid), from = ev.shiftKey && lastPaint ? lastPaint : uv;
-    applyCells(stroke, plane, brushCells(from[0], from[1], u, v), op, state.colour);
+    deep(stroke, brushCells(from[0], from[1], u, v), op);
     drag = { kind: 'brush', stroke, last: uv, op };
     lastPaint = uv;
     if (op !== 'erase') useColour(state.colour);
   } else if (state.tool === 'fill'){
     const stroke = createStroke(grid);
-    applyCells(stroke, plane, fillCells(u, v), op, state.colour);
+    deep(stroke, fillCells(u, v), op);
     commit(stroke);
     if (op !== 'erase') useColour(state.colour);
   } else {
@@ -825,7 +848,7 @@ function toolMove(uv, ev){
   if (drag.kind === 'pickup'){ drag.cur = uv; setOverlay(pickRect(drag.anchor, uv), true); return; }
   if (drag.kind === 'brush'){
     if (uv[0] === drag.last[0] && uv[1] === drag.last[1]) return;
-    applyCells(drag.stroke, plane, brushCells(drag.last[0], drag.last[1], uv[0], uv[1]), drag.op, state.colour);
+    deep(drag.stroke, brushCells(drag.last[0], drag.last[1], uv[0], uv[1]), drag.op);
     drag.last = uv; lastPaint = uv;
     draw();
   } else {
@@ -848,7 +871,7 @@ function toolUp(ev){
     return;
   } else {
     const stroke = createStroke(grid);
-    applyCells(stroke, plane, shapeFootprint(d.kind, d.anchor, d.cur, ev?.shiftKey ?? d.shift), d.op, state.colour);
+    deep(stroke, shapeFootprint(d.kind, d.anchor, d.cur, ev?.shiftKey ?? d.shift), d.op);
     lastPaint = d.cur;
     commit(stroke);
     if (d.op !== 'erase') useColour(state.colour);
@@ -881,6 +904,13 @@ function movePlane(dk, carry = false){
   if (k === plane.k) return;
   if (carry){ const s = createStroke(grid); copySlice(s, plane, plane.k, k); commit(s); }
   setPlane(plane.axis, k);
+}
+// Extrude the layer n layers along `dir` (+1 up the axis, −1 down) in one stroke, and go to the last.
+function extrude(dir){
+  const s = createStroke(grid), last = extrudeLayer(s, plane, state.extrudeN, dir);
+  commit(s);
+  if (last === plane.k) toast('The layer is at the end of the cube');
+  setPlane(plane.axis, last);
 }
 // A new axis turns the plane about the cell under the pointer (the plane's own cell when there's none).
 function setAxis(axis){
@@ -1029,7 +1059,7 @@ addEventListener('keydown', ev => {
   if (k === 'ArrowUp' || k === 'PageUp' || k === 'ArrowDown' || k === 'PageDown'){
     ev.preventDefault();
     const s = (k === 'ArrowUp' || k === 'PageUp' ? 1 : -1) * (ev.shiftKey ? 8 : 1);
-    movePlane(s, ev.altKey && !ev.shiftKey);
+    if (ev.altKey && ev.shiftKey) extrude(Math.sign(s)); else movePlane(s, ev.altKey);
     return;
   }
   const tool = TOOLS.find(t => t.key === k.toUpperCase());
@@ -1193,7 +1223,7 @@ function stampAtCorner(){
   const b = placeHandle(createBrush(state.custom.w, state.custom.h, state.custom.px), 'tl'), N = grid.N, fp = createFootprint(N, state.mirror);
   fp.stamp(0, imageFlip(plane) ? N - 1 : 0, brushStamp(b, plane, state.mode));
   const s = createStroke(grid);
-  applyCells(s, plane, fp.cells, opOf(), state.colour);
+  deep(s, fp.cells, opOf());
   commit(s);
 }
 function drawBrushView(){
@@ -1237,8 +1267,9 @@ function buildUi(){
     tools.append(b);
   });
   const pal = $('palette');
-  PALETTE.forEach((h, i) => {
-    const b = document.createElement('button');
+  PALETTE.forEach((h0, i) => {
+    // Each swatch as its RGB666 colour, which is what painting with it gives.
+    const h = hexOf(cellOfHex(h0)), b = document.createElement('button');
     b.className = 'sw'; b.style.background = h; b.title = i < 10 ? `${h} (${(i + 1) % 10})` : h; b.dataset.hex = h;
     b.onclick = () => useColour(cellOfHex(h));
     pal.append(b);
@@ -1248,6 +1279,9 @@ function buildUi(){
   $('lock').addEventListener('change', ev => { state.lock = ev.target.checked; refreshHover(); });
   $('size').addEventListener('input', ev => { setCustom(null); setSize(Number(ev.target.value)); });
   $('pickupBtn').onclick = () => setTool('pickup');
+  $('depth').addEventListener('input', ev => { state.depth = Number(ev.target.value); $('depthOut').textContent = state.depth; });
+  $('extrudeN').addEventListener('change', ev => { state.extrudeN = Math.max(1, Math.min(255, Number(ev.target.value) | 0 || 1)); ev.target.value = state.extrudeN; });
+  $('extrudeUp').onclick = () => extrude(1); $('extrudeDown').onclick = () => extrude(-1);
   $('builtin').onclick = () => setCustom(null);
   $('restore').onclick = () => { if (state.lastCustom){ setCustom(state.lastCustom); setTool('brush'); } else toast('No custom brush yet: pick one up (B)'); };
   $('mMatte').onclick = () => setMode('matte'); $('mColor').onclick = () => setMode('color'); $('mReplace').onclick = () => setMode('replace');
@@ -1291,7 +1325,7 @@ function buildUi(){
 function setSize(s){ state.size = Math.max(1, Math.min(32, s | 0)); if (state.custom) state.custom = null; brushUi(); refreshHover(); }
 function colourUi(){
   const h = hexOf(state.colour);
-  $('current').style.background = h; $('picker').value = h; $('hex').value = h; $('hexOut').textContent = h;
+  $('current').style.background = h; $('picker').value = h; $('hex').value = h; $('hexOut').textContent = `${h} · ${levelsOf(state.colour).join(' ')}`;
   for (const b of $('palette').children) b.classList.toggle('on', b.dataset.hex === h);
   const rec = $('recent');
   if (!state.custom || state.mode === 'color') drawBrushView();
@@ -1344,7 +1378,7 @@ window.__editor = {
   ready: true, state, download: false,
   get grid(){ return grid; }, get plane(){ return plane; }, get cam(){ return cam; }, get frames(){ return frames; }, get uploads(){ return uploads; },
   get history(){ return { undo: history.depth, canRedo: history.canRedo }; },
-  setTool, setPlane, setSize, setBig2d, setCustom, setMode, copyBrush,
+  setTool, setPlane, setSize, setBig2d, setCustom, setMode, copyBrush, extrude,
   get brush(){ return state.custom; },
   brushRGBA(){ const b = state.custom; return b ? { w: b.w, h: b.h, rgba: Array.from(brushToRGBA(b)) } : null; },
   // The current brush as a PNG (base64), the clipboard's bytes, for the tests.

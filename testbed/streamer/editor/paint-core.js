@@ -13,6 +13,16 @@
    the alpha byte is "solid". The low three bytes are the rgb8 word
    colours.js packs, so a saved file's words are `cell & 0xffffff`.
 
+   COLOUR IS RGB666 (asked for 2026-11-28: "is RGB666 an option?"; built
+   the same day). The engine draws six bits a channel (attr-core's 18-bit
+   word; vdag-core's six-bit baked words), so every colour the editor
+   makes is snapped here, in cellRgb, to one of the 64 levels a channel the
+   viewer has, held as the 8-bit value a six-bit file reads back: to6, then
+   round(q · 255 / 63), attr-core's and vdag-core's rules (the test holds
+   all 256 values to theirs). What is painted is what the viewer shows, a
+   six-bit file holds it exactly, and a snapped colour snaps to itself, so
+   PNGs copied out come back the same.
+
    THE PLANE is the drawing surface: an axis (0 x, 1 y, 2 z) and a layer k,
    the slab of cells [k, k + 1) on that axis. Everything a tool does is in
    the plane's own 2D coordinates (u, v), the way a paint program works in
@@ -45,7 +55,13 @@ export const SIZES = [32, 64, 128, 256];
 export const AIR = 0;
 export const U_AXIS = [2, 0, 0], V_AXIS = [1, 2, 1];
 
-export const cellRgb = (r, g, b) => (0xff000000 | (r & 255) | (g & 255) << 8 | (b & 255) << 16) >>> 0;
+export const to6 = v => Math.min(63, Math.max(0, Math.round(v * 63 / 255)));
+export const from6 = q => Math.round(q * 255 / 63);
+const SNAP = Uint8Array.from({ length: 256 }, (_, v) => from6(to6(v)));
+export const snap8 = v => SNAP[v & 255];
+export const cellRgb = (r, g, b) => (0xff000000 | SNAP[r & 255] | SNAP[g & 255] << 8 | SNAP[b & 255] << 16) >>> 0;
+// A cell's six-bit levels, 0–63 a channel.
+export const levelsOf = c => [to6(c & 255), to6(c >>> 8 & 255), to6(c >>> 16 & 255)];
 export const rgbOf = c => [c & 255, c >>> 8 & 255, c >>> 16 & 255];
 export const hexOf = c => '#' + rgbOf(c).map(v => v.toString(16).padStart(2, '0')).join('');
 export const cellOfHex = h => { const n = parseInt(String(h).replace('#', ''), 16); return cellRgb(n >> 16 & 255, n >> 8 & 255, n & 255); };
@@ -325,6 +341,37 @@ export function createHistory({ limit = 500, cellLimit = 24e6 } = {}){
     redo(g){ const e = redo.pop(); if (!e) return null; for (let j = 0; j < e.idx.length; j++) writeCell(g, e.idx[j], e.nu[j]); undo.push(e); return e; },
     clear(){ undo.length = 0; redo.length = 0; cells = 0; },
   };
+}
+
+/* ---- extrude ----------------------------------------------------------------------
+   (asked for 2026-11-28.) Two ways of pushing a drawing into the third
+   dimension, both one stroke and one undo:
+     extrudeLayer  the plane's voxels carried into the n layers ahead on
+                   the `dir` side (+1 or −1 along its axis), Matte: a layer
+                   ahead takes them where they are solid and keeps the rest,
+                   unlike copySlice (Alt+↑), which replaces the next layer
+                   whole. Returns the last layer reached (the slice's end
+                   stops it).
+     applyDeep     a tool's cells on `depth` layers from the plane's,
+                   stepping `dir`: the brush's depth, so a stroke is a slab. */
+export function extrudeLayer(s, plane, n, dir){
+  const g = s.g, N = g.N, src = [];
+  for (let v = 0; v < N; v++) for (let u = 0; u < N; u++){ const c = g.cells[planeIndex(g, plane, u, v)]; if (c) src.push([u, v, c]); }
+  let last = plane.k;
+  for (let i = 1; i <= n; i++){
+    const k = plane.k + dir * i;
+    if (k < 0 || k >= N) break;
+    applyCells(s, { axis: plane.axis, k }, src, 'paint');
+    last = k;
+  }
+  return last;
+}
+export function applyDeep(s, plane, cells, op, colour, depth = 1, dir = -1){
+  for (let i = 0; i < Math.max(1, depth); i++){
+    const k = plane.k + dir * i;
+    if (k < 0 || k >= s.g.N) break;
+    applyCells(s, { axis: plane.axis, k }, cells, op, colour);
+  }
 }
 
 /* ---- slice operations ------------------------------------------------------------ */

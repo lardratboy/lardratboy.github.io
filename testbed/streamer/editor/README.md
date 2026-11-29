@@ -4,6 +4,8 @@ A paint program whose canvas is a cube of voxels. You draw on a **plane**, one l
 
 **Brushes are DPaint's, and each plane is a canvas** (added the same day: *"a brush system like dpaint, and the ability to copy and paste as RGBA8888 canvas with alpha so you could interop with normal paint programs what you pickup in one plane can be placed down in another"*). A layer is an N × N picture whose air is transparent. **B** picks up a rectangle of it as a custom brush. DPaint's keys turn and scale the brush, and every drawing tool stamps it in Matte, Color or Replace mode, on any layer of any axis. **⌘/Ctrl C** puts the brush (⇧: the whole layer) on the system clipboard as an RGBA PNG, and **⌘/Ctrl V** makes any pasted image the brush, alpha 128 and over a voxel. That changed two keys: drawing moved from B to **D**, and the plane axes from X/Y/Z to **⇧X/⇧Y/⇧Z**, because x, y, z, h and H are DPaint's brush keys.
 
+**Colour is RGB666, and drawings extrude** (built 2026-11-28 from the answers below). Every colour snaps to the stream viewer's 64 levels a channel, so what you paint is what the viewer shows, and files save at six bits. **Alt+⇧↑↓** (or the plane's extrude buttons) carries the layer's voxels through n layers in one undo, and the brush's **depth** makes every stroke a slab that many layers thick, going away from you.
+
 **Two decisions shape it.** First, it does **not** use the engine's renderer. The painted world is a dense grid of at most 256³, a size where one ray march through a 3D texture costs 1.5 ms a frame at 64³ and 3.8 ms at 256³ (M2 Max, headless Chrome on the GPU, 948 × 792, readback included). A stroke then uploads only the box it touched. The chunk streamer, records and lod rules would add machinery that a grid this small doesn't need. Second, **files are .vdag**, written and read through the repo's own `dag-core`, `vdag-core` and `colours.js`, which it only imports. A painting opens in the stream viewer (and its edit mode), and any .vdag opens here, at the finest lod that fits 256³. It was built inside `editor/` alone until you decided to keep it (2026-11-28). Since then it has a card on the front page (its picture painted by `test/browser/shots.mjs`), its tests run in `npm test` and `npm run test:browser`, and CLAUDE.md, `docs/modules.md` and `docs/testing.md` have their entries.
 
 ## Running it
@@ -27,6 +29,7 @@ A paint program whose canvas is a cube of voxels. You draw on a **plane**, one l
 | Alt click | the eyedropper, with any tool |
 | [ ] | built-in brush size (⇧: by 4) |
 | ↑ ↓ (PgUp PgDn, ⇧ wheel) | move the plane a layer (⇧: 8); **Alt+↑↓ copies the layer along**, which builds a shape up layer by layer |
+| Alt+⇧↑ ↓ | **extrude**: the layer's voxels carried through the next n layers (n in the plane's panel, 4 to start), keeping what's there where the layer has air; one undo, and the plane goes to the last layer |
 | ⇧X ⇧Y ⇧Z | turn the plane, pivoting about the cell under the pointer |
 | F / ⇧F | the plane onto the face under the pointer (the layer outside it / through that voxel) |
 | V | look at the plane head-on |
@@ -39,7 +42,17 @@ A paint program whose canvas is a cube of voxels. You draw on a **plane**, one l
 | ⌘/Ctrl S, O | save, open a .vdag (or drop one on the page) |
 | Home | reset the camera |
 
-The panel's Brush section shows the brush with its handle, and has buttons for all of the above, plus the handle (centre or a corner), **save .png** and **load .png** (the brush, or the layer when there's no custom brush), and **at corner**, which stamps the brush with its top-left at the layer's top-left, so a whole layer copied out and edited elsewhere goes back exactly where it was. The panel also has **recolour only** (a paint program's "lock transparency": the brush changes colour where there are voxels and adds none), **mirror** in u and v across the slice's middle, round or square brushes from 1 to 32, filled or outlined shapes (an outline is as thick as the brush), the onion skin in the slice panel (the layer below, faint), and grid sizes 32, 64, 128 and 256.
+The panel's Brush section shows the brush with its handle, and has buttons for all of the above, plus the handle (centre or a corner), **save .png** and **load .png** (the brush, or the layer when there's no custom brush), and **at corner**, which stamps the brush with its top-left at the layer's top-left, so a whole layer copied out and edited elsewhere goes back exactly where it was. The panel also has **recolour only** (a paint program's "lock transparency": the brush changes colour where there are voxels and adds none), **mirror** in u and v across the slice's middle, round or square brushes from 1 to 32, filled or outlined shapes (an outline is as thick as the brush), the onion skin in the slice panel (the layer below, faint), grid sizes 32, 64, 128 and 256, and the brush's **depth** (1 to 32: every stroke of every tool on that many layers, the plane's first, going away from the eye; the ghost shows only the plane's layer). The colour header shows the colour's hex and its six-bit levels (0–63 a channel).
+
+## Colour: RGB666
+
+The stream viewer draws six bits a channel: the attribute word is 18-bit RGB (attr-core.js), and a baked .vdag keeps its words at six bits (`bits: 6`). So the editor's colours are RGB666 too. paint-core's `cellRgb`, the one place a cell's colour is made, snaps each channel to `to6` (round(v · 63 / 255), attr-core's rule) and back to the eight-bit value a six-bit file reads (round(q · 255 / 63), vdag-core's). Every way in goes through it: the picker, the hex box, the palette (whose swatches are drawn as the colour they paint), the eyedropper, pasted and loaded images, and opened files, including an editor file from before RGB666, which opens snapped. The test holds all 256 values to the engine's two rules. A snapped colour snaps to itself, so copy and paste round-trip exactly, and a six-bit file holds the grid exactly. An image from another program loses its low two bits a channel, which the viewer would have dropped anyway.
+
+## Extrude
+
+Two ways to push a drawing into the third dimension, each a single stroke and a single undo:
+- **The layer** (`extrudeLayer`, Alt+⇧↑↓ or the extrude buttons): the plane's voxels go into the next n layers on that side, **Matte**: a layer ahead takes a voxel wherever the source has one and keeps its own wherever the source has air. Copy ↑ (Alt+↑) is different: it replaces the next layer whole, air included. The plane moves to the last layer reached (the cube's edge stops it), so you can draw on the end and extrude again.
+- **The brush's depth** (`applyDeep`): every tool's cells (draw, eraser, line, rectangle, ellipse, fill, at corner, and the right button's erase) land on `depth` layers, the plane's first, stepping away from the eye. Which side is away is decided by the 3D camera, even when you draw in the slice panel. A depth-4 ellipse is a 4-thick disc, and a depth-8 erase is a hole 8 deep.
 
 ## How it's built
 
@@ -96,7 +109,7 @@ A custom brush is an image: w × h cells, **row 0 at the top as the slice panel 
 
 `file-core.js` follows `destroy/file-core.js`, made smaller because the grid is a cube of side 2^D: the world *is* the grid, with no padding and no size to recover from the name.
 
-- **Saving.** The shape is built top down by `fromField` from a count pyramid, so a block of air or of stone costs one answer and only the surface is walked to the voxel. The colour is a **baked** field, a word for every solid voxel (the inside too: a slice through a block shows it) in Morton order, at **eight bits**, so a painting reopens here cell for cell. The name is `editor N³`. The view is the camera, in the stream viewer's convention (camera-core's `forwardOf`), so the viewer opens the file where the editor was looking from. `source` is null, because the viewer reads `source.world` as a world it can build and go to.
+- **Saving.** The shape is built top down by `fromField` from a count pyramid, so a block of air or of stone costs one answer and only the surface is walked to the voxel. The colour is a **baked** field, a word for every solid voxel (the inside too: a slice through a block shows it) in Morton order, at **six bits** (the colours are RGB666, so nothing is lost), so a painting reopens here cell for cell. The name is `editor N³`. The view is the camera, in the stream viewer's convention (camera-core's `forwardOf`), so the viewer opens the file where the editor was looking from. `source` is null, because the viewer reads `source.world` as a world it can build and go to.
 - **Opening.** An editor file (its name, a cube of 32 to 256, and `, edited` after it from the viewer's save) opens as itself. Any other world opens at the finest lod whose content box fits 256, every lod cell whose node isn't EMPTY a voxel (the any rule), coloured by the world's field (`cellMean`), or by the gamut of its place when it has none. It sits in the least grid that holds it, centred across x and z, with its bottom on y = 0, and the view moves with it.
 - An empty grid isn't saved (there is nothing to bake).
 
@@ -104,9 +117,11 @@ Measured in Node on a painted scene (a 4-deep ground, a hollow box, a ball), M2 
 
 | grid | voxels | file | save | open |
 |---|---|---|---|---|
-| 64³ | 27,860 | 4 KB | 17 ms | 17 ms |
-| 128³ | 140,239 | 12 KB | 17 ms | 41 ms |
-| 256³ | 771,085 | 51 KB | 72 ms | 216 ms |
+| 64³ | 27,860 | 3 KB | 20 ms | 19 ms |
+| 128³ | 140,239 | 10 KB | 20 ms | 47 ms |
+| 256³ | 771,085 | 41 KB | 83 ms | 244 ms |
+
+(At six bits, since RGB666; at eight the files were 4, 12 and 51 KB. These times were taken with the browser suite running beside them, so they're a little high.)
 
 So both run on the page's thread, with no worker.
 
@@ -114,16 +129,18 @@ So both run on the page's thread, with no worker.
 
 None of these is in `npm test`, since `package.json` is outside `editor/`. Run them by hand:
 
-- `node --test editor/test/paint-core.test.js` (about 2.5 s). Each rule against an oracle of its own: the (u, v) table by hand; `rayPlane` by aiming a ray through a known cell; `raycast` against a brute force over every solid cell's box, with and without the cut-away; the stamp's counts (1, 4, 5, 12, 21) and symmetry; Bresenham's cells within half a cell of the true line; the box shapes against Manhattan distance to the outside; snapping against the nearest of eight angles; the flood against relaxation; random strokes undone to the start and redone to the end, with the count and the dirty box kept. The custom brush: flips, the quarter turn, double then halve, halving's first solid, the handles, RGBA out and in (alpha 128 solid, 127 air), the three modes as stamps, row 0 the top of the panel on every axis, and a brush picked up on one plane, stamped on another (any axes) and picked up again unchanged. **38 mutants**, each caught by the check that owns its rule.
-- `node --test editor/test/file-core.test.js` (about 4 s). The shape is `fromDense`'s node, id for id. The words follow a Morton key built bit by bit. A grid round-trips cell for cell at 32, 64 and 256, view included. A foreign ball is placed and gamut-coloured by arithmetic. A box too big for lod 0 opens at lod 1 with the any rule. Names that lie are handled. **10 mutants.**
+- `node --test editor/test/paint-core.test.js` (about 2.5 s). Each rule against an oracle of its own: the (u, v) table by hand; `rayPlane` by aiming a ray through a known cell; `raycast` against a brute force over every solid cell's box, with and without the cut-away; the stamp's counts (1, 4, 5, 12, 21) and symmetry; Bresenham's cells within half a cell of the true line; the box shapes against Manhattan distance to the outside; snapping against the nearest of eight angles; the flood against relaxation; random strokes undone to the start and redone to the end, with the count and the dirty box kept. The custom brush: flips, the quarter turn, double then halve, halving's first solid, the handles, RGBA out and in (alpha 128 solid, 127 air), the three modes as stamps, row 0 the top of the panel on every axis, and a brush picked up on one plane, stamped on another (any axes) and picked up again unchanged. RGB666: every 8-bit value against vdag-core's `sixBitWords` and attr-core's `to6`, 64 levels, a snapped value snapping to itself. Extrude: `extrudeLayer` against a cell-by-cell rule (ahead within reach takes the source's voxel where it has one), the last layer reached, and `applyDeep`'s layers counted. **43 mutants**, each caught by the check that owns its rule.
+- `node --test editor/test/file-core.test.js` (about 4 s). The shape is `fromDense`'s node, id for id. The words follow a Morton key built bit by bit. A grid round-trips cell for cell at 32, 64 and 256, view included. A foreign ball is placed and gamut-coloured by arithmetic. A box too big for lod 0 opens at lod 1 with the any rule. Names that lie are handled. Six-bit files, and an eight-bit file from before RGB666 opening snapped. **11 mutants.**
 - `node --test editor/test/browser/editor.test.js` (about 3 min, headless Chrome on the GPU, through the repo's harness). Real mouse and keys: a click paints the cell under the pointer; a size-3 drag sampled three cells apart paints the whole line; Ctrl+Z and Ctrl+Shift+Z work. **The twin**: about 2,300 sample pixels, GPU red where the CPU ray says a voxel and nowhere else, with blobs loaded whole and a rectangle painted on top by the mouse (a partial upload), then again with the cut-away. Then ↑, ⇧X's pivot, F's face, a click in the slice panel and in Tab's big slice, and saving and opening through the real Save button and file input. **The brush**:
 - B and a real drag pick up `pickUp`'s rectangle;
 - z then x turn and flip it;
 - a click stamps it on a plane of another axis as `brushStamp` says, the same picture;
 - the ghost's pixels are the brush's own colours;
 - F3 writes air, and a right-drag cuts;
+- the picker, the hex box and a swatch give RGB666 colours, and a pasted PNG's colours are snapped;
+- Alt+⇧↑ extrudes a layer over one with its own voxels as `extrudeLayer` says, and one undo takes it back; depth 3 makes a click three layers deep, as `applyDeep` says;
 - the right button erases the brush's shape, and a right-drag erases along a line, while off the plane it still orbits;
-- ⌘C puts a PNG whose RGBA is the brush's on the real clipboard, the browser's own ⌘V brings it back exactly, ⇧⌘C copies the whole layer, and alpha 100 pastes as air. A painting written in Node opens in the **stream viewer**, named `editor 64³`, with baked colour from the file, its voxel count and the editor's eye. **21 page mutants**, run through the same probe.
+- ⌘C puts a PNG whose RGBA is the brush's on the real clipboard, the browser's own ⌘V brings it back exactly, ⇧⌘C copies the whole layer, and alpha 100 pastes as air. A painting written in Node opens in the **stream viewer**, named `editor 64³`, with baked colour from the file, its voxel count and the editor's eye. **24 page mutants**, run through the same probe.
 
 Three mutants first tried here were **equivalent**, which is worth knowing:
 
@@ -157,7 +174,7 @@ Each was swapped for a fault the checks can see.
 
 [BPT: extrude and a general perpendicular along the view axis might be nice ]
 
-**Open: two readings to choose between before building.** *Extrude* is clear enough: Alt+↑ already carries a layer up one step, and an extrude would carry it (or the brush) through n layers in one stroke, one undo. *Perpendicular along the view axis* could mean either:
+**Extrude: built** (2026-11-28, "build RGB666 and extrude"): the layer through n layers, and the brush's depth (above, "Extrude"). **The perpendicular: on hold** while you think about what makes the most sense. It could mean any of:
 - (a) the plane **follows the view**: as you orbit, it turns to whichever of x, y, z is nearest the view direction, through the cell under the pointer. This is cheap, and everything else stays as it is.
 - (b) a **truly oblique plane**, square to the view: a tilted slab of voxels (the cells whose centres lie within half a cell of it), painted by projecting the brush onto it. This is a bigger change: a tilted plane's cells aren't a grid, so the slice panel, the brush image and fill all need redefining on it.
 - It could also mean an extrude **along the view direction**: the stroke pushed away from the eye into the cube.
@@ -166,4 +183,4 @@ Each was swapped for a fault the checks can see.
 
 [BPT: is RGB666 an option? ]
 
-**Yes, and it fits the engine.** The stream viewer draws six bits a channel: the attribute word is 18-bit RGB (attr-core.js, Q13), and vdag-core already writes baked words at six bits (`bits: 6`, each channel `to6` of the byte, widened back to round(q · 255 / 63)). Today the editor keeps eight bits, so two colours that differ only in their low two bits look different here and the same in the viewer. An RGB666 editor would snap every colour that comes in (picker, hex box, palette, eyedropper, a pasted or loaded PNG, an opened file) to the 64 levels a channel the viewer has, and save at `bits: 6`. Then what you paint is exactly what the viewer shows. A snapped colour snaps to itself, so a copy and paste still round-trips exactly. Files get smaller too, though flat painted colours already gzip well. The cost: an image pasted from another program loses its low two bits, which the viewer would drop anyway. Not built yet: it changes what every colour is, so it waits for a yes.
+**Yes, and it fits the engine.** The stream viewer draws six bits a channel: the attribute word is 18-bit RGB (attr-core.js, Q13), and vdag-core already writes baked words at six bits (`bits: 6`, each channel `to6` of the byte, widened back to round(q · 255 / 63)). Today the editor keeps eight bits, so two colours that differ only in their low two bits look different here and the same in the viewer. An RGB666 editor would snap every colour that comes in (picker, hex box, palette, eyedropper, a pasted or loaded PNG, an opened file) to the 64 levels a channel the viewer has, and save at `bits: 6`. Then what you paint is exactly what the viewer shows. A snapped colour snaps to itself, so a copy and paste still round-trips exactly. Files get smaller too, though flat painted colours already gzip well. The cost: an image pasted from another program loses its low two bits, which the viewer would drop anyway. **Built** (2026-11-28): above, "Colour: RGB666".

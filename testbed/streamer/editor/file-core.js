@@ -12,9 +12,10 @@
    pyramid (level 1 up; a level-0 cell is the grid's), so a block of air or
    a block of stone costs one answer and only the surface is walked to the
    voxel. The colour is a BAKED field (vdag-core's ATTR): a word for every
-   solid voxel in rank order, which is Morton order, at eight bits, so a
-   saved grid opens again here cell for cell and colour for colour, the
-   inside included (an editor's inside is painted: a slice cut through a
+   solid voxel in rank order, which is Morton order, at SIX bits (the
+   editor's colours are RGB666, paint-core's cellRgb, so narrowing loses
+   nothing; the words are 40% or more smaller), so a saved grid opens
+   again here cell for cell and colour for colour, the inside included (an editor's inside is painted: a slice cut through a
    block shows it). The cost is the same as destroy's: the stream viewer's
    coarse cells average the inside too. The name is `editor N³`, and the
    view is the editor's camera in the stream viewer's convention (camera-
@@ -26,7 +27,8 @@
    contents' box fits the largest grid, every lod cell whose node isn't
    EMPTY a voxel (the any rule), coloured by the world's field (cellMean;
    a baked one answers exactly) or by the gamut of its place in the world
-   when it has none. The grid is the least size that holds the box, centred
+   when it has none, every colour snapped to RGB666 by cellRgb (an older
+   editor file saved at eight bits opens snapped too). The grid is the least size that holds the box, centred
    across x and z with the box's bottom on y = 0. */
 import { createStore, createCounts, storeView, isFull, EMPTY, FIRST_NODE } from '../dag-core.js';
 import { writeVdag, readVdag } from '../vdag-core.js';
@@ -35,6 +37,7 @@ import { cellMean } from '../chunk-core.js';
 import { SIZES, createGrid, cellRgb, indexOf } from './paint-core.js';
 
 export const MAX_N = SIZES[SIZES.length - 1];
+export const SAVE_BITS = 6;
 export const depthOf = N => Math.log2(N);
 export const gridName = N => `editor ${N}³`;
 /* The side from an editor file's name, or null. The stream viewer saves an
@@ -89,7 +92,7 @@ export function gridWorld(grid, { view = null, name = gridName(grid.N) } = {}){
   const words = gridWords(grid, store, root, D);
   // No source: the stream viewer takes `source.world` for a world it can build and go to.
   return { keys: store.snapshot().keys, root, D, name, view, source: null,
-           colour: { kind: 'baked', skin: root, words, bits: 8 } };
+           colour: { kind: 'baked', skin: root, words, bits: SAVE_BITS } };
 }
 export const writeGrid = (grid, opts = {}) => writeVdag([gridWorld(grid, opts)], { onPhase: opts.onPhase });
 
