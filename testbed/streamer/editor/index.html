@@ -1,0 +1,1368 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voxel Painter</title>
+<!--
+  THE VOXEL PAINTER (editor/README.md, asked for 2026-11-28: "something
+  similar to a 2d painting app but set inside a cube world, with the ability
+  to set a plane to interact with as a drawing surface for voxels").
+
+  Every rule is in paint-core.js (the grid, the plane, the footprints of the
+  tools, strokes and undo, the ray) and file-core.js (.vdag out and in, over
+  the repo's dag-core and vdag-core). This page reads the pointer and the
+  keys, draws, and hands the cores their input.
+
+  THE DRAW is one full-screen ray march (RAY_FS) through the grid held as
+  an RGBA8 3D texture, the grid's own bytes (a cell's alpha byte is
+  "solid"), so a stroke uploads only the box of cells it touched
+  (takeDirty). The march is Amanatides & Woo's, the twin of paint-core's
+  raycast (same entry cell, same tie order between axes), and it also
+  draws, all in the one pass: the drawing plane at its middle (k + 0.5,
+  where the pointer meets it) with its cell grid, the tool's footprint as
+  ghost voxels from an N × N overlay texture, the cut-away (cells beyond
+  the plane on the eye's side not drawn), the floor grid, and a hover
+  outline on the face the plane tool would take. Faces get Minecraft-style
+  corner occlusion from their eight neighbours. It writes the hit's depth, so
+  a second pass of lines (the cube's edges, the plane's rim) is depth-tested
+  against the voxels. Frames are drawn only when something changed.
+
+  THE SLICE PANEL is the plane as a 2D canvas, a pixel a cell, the layer
+  below it in onion skin: the same tools paint in either view, through the
+  same toolDown / toolMove / toolUp, in plane coordinates (u, v).
+
+  BRUSHES are DPaint's (asked for 2026-11-28: "a brush system like dpaint,
+  and the ability to copy and paste as RGBA8888 canvas with alpha ... what
+  you pickup in one plane can be placed down in another"). Each plane is a
+  canvas; a custom brush is a picture picked up from one (B), kept in the
+  slice panel's orientation (paint-core's pickUp / brushStamp), stamped by
+  every drawing tool in Matte, Color or Replace mode, turned and scaled by
+  DPaint's keys, and copied to and pasted from the system clipboard as an
+  RGBA PNG, air the transparent pixels. The overlay texture is RGBA: a
+  ghost cell's own colour, so a custom brush shows as itself before the
+  click (alpha 255 paint, 1 air, 128 a pick-up's selection).
+-->
+<style>
+  :root {
+    --bg: #101216; --panel: #181b21; --panel2: #1f232b; --line: #2c313b; --ink: #e8eaef; --dim: #9aa1ad;
+    --accent: #5b9dff; --accent-ink: #0b1220; --warn: #ff6b5e; --ok: #7bd389;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink);
+               font: 13px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #app { display: grid; grid-template-columns: 52px 1fr 300px; grid-template-rows: 1fr 28px; height: 100vh; }
+  #tools { grid-row: 1 / 3; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; padding: 8px 0; gap: 4px; }
+  #tools .sep { width: 28px; height: 1px; background: var(--line); margin: 4px 0; }
+  .tool { width: 38px; height: 38px; border-radius: 8px; border: 1px solid transparent; background: none; color: var(--dim); cursor: pointer; display: grid; place-items: center; position: relative; padding: 0; }
+  .tool:hover { background: var(--panel2); color: var(--ink); }
+  .tool.on { background: var(--accent); color: var(--accent-ink); }
+  .tool svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .tool .key { position: absolute; right: 2px; bottom: 0; font: 9px ui-monospace, Menlo, monospace; opacity: 0.7; }
+  #viewWrap { position: relative; min-width: 0; min-height: 0; }
+  #view { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+  #view.orbit { cursor: grabbing; }
+  #hint { position: absolute; left: 12px; top: 10px; color: var(--dim); pointer-events: none; text-shadow: 0 1px 2px #000; max-width: 70%; }
+  #hint b { color: var(--ink); font-weight: 600; }
+  #toast { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--line); padding: 7px 14px; border-radius: 8px; display: none; max-width: 80%; z-index: 2; }
+  #side { grid-row: 1 / 3; grid-column: 3; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 10px 12px 16px; }
+  #side h2 { margin: 14px 0 7px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--dim); font-weight: 600; display: flex; justify-content: space-between; align-items: baseline; }
+  #side h2:first-child { margin-top: 2px; }
+  #side h2 span { text-transform: none; letter-spacing: 0; font-weight: 400; font-variant-numeric: tabular-nums; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 5px 0; }
+  .row label { display: flex; gap: 5px; align-items: center; cursor: pointer; color: var(--dim); }
+  .row label:hover { color: var(--ink); }
+  .grow { flex: 1; }
+  button.b { font: inherit; color: var(--ink); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+  button.b:hover { border-color: #3c4350; background: #262b34; }
+  button.b.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button.b:disabled { opacity: 0.4; cursor: default; }
+  .seg { display: inline-flex; }
+  .seg button.b { border-radius: 0; margin-left: -1px; }
+  .seg button.b:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+  .seg button.b:last-child { border-radius: 0 6px 6px 0; }
+  input[type=range] { flex: 1; accent-color: var(--accent); min-width: 0; }
+  input[type=number], select { font: inherit; color: var(--ink); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 5px; width: 64px; }
+  #current { width: 44px; height: 44px; border-radius: 8px; border: 2px solid var(--line); position: relative; overflow: hidden; cursor: pointer; flex: none; }
+  #current input { position: absolute; inset: -8px; width: 60px; height: 60px; opacity: 0; cursor: pointer; }
+  #hex { width: 84px; font-family: ui-monospace, Menlo, monospace; }
+  .swatches { display: grid; grid-template-columns: repeat(16, 1fr); gap: 2px; }
+  .sw { aspect-ratio: 1; border-radius: 4px; border: 1px solid rgba(255,255,255,0.08); cursor: pointer; padding: 0; }
+  .sw.on { outline: 2px solid var(--ink); outline-offset: 1px; }
+  #recent { margin-top: 5px; min-height: 0; }
+  #brushView { width: 56px; height: 56px; border-radius: 6px; border: 1px solid var(--line); background: #0c0e11; image-rendering: pixelated; flex: none; }
+  #handleSel { width: auto; }
+  #bigWrap { position: absolute; inset: 0; display: grid; place-items: center; background: var(--bg); padding: 12px; }
+  #bigWrap[hidden] { display: none; }
+  #slice2 { width: min(100%, calc(100vh - 64px)); aspect-ratio: 1; display: block; border-radius: 6px; border: 1px solid var(--line); touch-action: none; cursor: crosshair; }
+  #slice { display: block; width: 100%; aspect-ratio: 1; border-radius: 6px; background: #0c0e11; border: 1px solid var(--line); touch-action: none; cursor: crosshair; image-rendering: pixelated; }
+  .axes { display: flex; justify-content: space-between; color: var(--dim); font-size: 11px; margin-top: 3px; font-family: ui-monospace, Menlo, monospace; }
+  #status { grid-column: 2; display: flex; gap: 16px; align-items: center; padding: 0 12px; background: var(--panel); border-top: 1px solid var(--line); color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
+  #status b { color: var(--ink); font-weight: 500; }
+  details { margin-top: 12px; color: var(--dim); }
+  details summary { cursor: pointer; font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; font-weight: 600; }
+  .keys { display: grid; grid-template-columns: max-content 1fr; gap: 3px 10px; margin-top: 6px; }
+  kbd { font: 11px/1.5 ui-monospace, Menlo, monospace; padding: 0 5px; border-radius: 4px; background: var(--panel2); border: 1px solid var(--line); border-bottom-width: 2px; color: var(--ink); white-space: nowrap; }
+  #drop { position: fixed; inset: 0; display: none; place-items: center; background: rgba(16, 18, 22, 0.8); font-size: 18px; z-index: 5; pointer-events: none; }
+  @media (max-width: 760px){
+    #app { grid-template-columns: 46px 1fr; grid-template-rows: 1fr 260px 28px; }
+    #tools { grid-row: 1 / 4; }
+    #side { grid-row: 2; grid-column: 2; border-left: none; border-top: 1px solid var(--line); }
+    #status { grid-row: 3; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <nav id="tools" aria-label="Tools"></nav>
+  <div id="viewWrap">
+    <canvas id="view"></canvas>
+    <div id="bigWrap" hidden><canvas id="slice2"></canvas></div>
+    <div id="hint"></div>
+    <div id="toast"></div>
+  </div>
+  <aside id="side">
+    <h2>Colour <span id="hexOut"></span></h2>
+    <div class="row">
+      <div id="current" title="Pick any colour"><input type="color" id="picker" aria-label="Colour"></div>
+      <div class="grow">
+        <div class="row" style="margin:0"><input id="hex" spellcheck="false" aria-label="Hex colour"></div>
+        <div class="row" style="margin:4px 0 0"><label title="Recolour only voxels already there (lock transparency)"><input type="checkbox" id="lock"> recolour only</label></div>
+      </div>
+    </div>
+    <div class="swatches" id="palette"></div>
+    <div class="swatches" id="recent"></div>
+
+    <h2>Brush <span id="sizeOut"></span></h2>
+    <div class="row">
+      <canvas id="brushView" width="56" height="56" title="The brush"></canvas>
+      <div class="grow">
+        <div class="row" style="margin:0">
+          <button class="b" id="pickupBtn" title="Pick up a brush: drag a rectangle on the plane (B); a right-drag cuts">pick up</button>
+          <button class="b" id="builtin" title="The built-in brush (.)">built-in</button>
+          <button class="b" id="restore" title="The last custom brush (⇧B)">last</button>
+        </div>
+        <div class="row" style="margin:4px 0 0"><div class="seg">
+          <button class="b" id="mMatte" title="Matte (F1): the brush's own colours, its transparent cells left alone">Matte</button>
+          <button class="b" id="mColor" title="Color (F2): the brush's shape in the colour">Color</button>
+          <button class="b" id="mReplace" title="Replace (F3): the whole rectangle, transparent cells as air">Replace</button>
+        </div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="seg">
+        <button class="b" id="tFlipX" title="Flip left to right (x)">↔</button>
+        <button class="b" id="tFlipY" title="Flip top to bottom (y)">↕</button>
+        <button class="b" id="tRot" title="Turn a quarter clockwise (z)">↻</button>
+        <button class="b" id="tHalf" title="Halve (h)">½</button>
+        <button class="b" id="tDouble" title="Double (⇧H)">×2</button>
+      </div>
+      <select id="handleSel" title="The brush's handle: the cell under the pointer">
+        <option value="centre">centre</option><option value="tl">top left</option><option value="tr">top right</option><option value="br">bottom right</option><option value="bl">bottom left</option>
+      </select>
+    </div>
+    <div class="row">
+      <button class="b" id="copyBrush" title="Copy the brush as an RGBA PNG (⌘/Ctrl C; ⇧ copies the whole layer)">copy</button>
+      <button class="b" id="pasteBrush" title="Paste an image as the brush (⌘/Ctrl V): alpha 128 and over is a voxel">paste</button>
+      <button class="b" id="savePng" title="Save the brush (or the layer, with no custom brush) as a PNG">save .png</button>
+      <button class="b" id="loadPng" title="Load a PNG as the brush (or drop one on the page)">load .png</button>
+      <button class="b" id="stampCorner" title="Stamp the brush with its top-left at the layer's top-left corner">at corner</button>
+    </div>
+    <input type="file" id="pngInput" accept="image/*" hidden>
+    <div class="row"><input type="range" id="size" min="1" max="32" value="1" aria-label="Built-in brush size"></div>
+    <div class="row">
+      <div class="seg"><button class="b" id="round">Round</button><button class="b" id="square">Square</button></div>
+      <label title="Rectangles and ellipses filled"><input type="checkbox" id="filled"> filled shapes</label>
+    </div>
+    <div class="row"><span style="color:var(--dim)">Mirror</span>
+      <div class="seg"><button class="b" id="mirU">↔ u</button><button class="b" id="mirV">↕ v</button></div>
+    </div>
+
+    <h2>Plane <span id="planeOut"></span></h2>
+    <div class="row">
+      <div class="seg"><button class="b" id="axX">X</button><button class="b" id="axY">Y</button><button class="b" id="axZ">Z</button></div>
+      <input type="range" id="layer" min="0" max="63" value="0" aria-label="Plane layer">
+    </div>
+    <div class="row">
+      <button class="b" id="down" title="Move the plane down a layer (↓)">↓</button>
+      <button class="b" id="up" title="Move the plane up a layer (↑)">↑</button>
+      <button class="b" id="copyDown" title="Copy this layer to the one below and move there (Alt+↓)">copy ↓</button>
+      <button class="b" id="copyUp" title="Copy this layer to the one above and move there (Alt+↑)">copy ↑</button>
+      <button class="b" id="clear" title="Clear this layer (Delete)">clear</button>
+    </div>
+    <div class="row">
+      <label title="Hide voxels beyond the plane on your side (C)"><input type="checkbox" id="cut"> cut away</label>
+      <label title="Show the plane"><input type="checkbox" id="showPlane" checked> show</label>
+      <label title="Layer below in the slice view"><input type="checkbox" id="onion" checked> onion</label>
+      <button class="b" id="face" title="Look at the plane head-on (V)">head-on</button>
+    </div>
+    <canvas id="slice" width="288" height="288"></canvas>
+    <div class="axes"><span id="axU"></span><span id="axV"></span></div>
+
+    <h2>World <span id="countOut"></span></h2>
+    <div class="row">
+      <select id="sizeSel" aria-label="World size"><option>32</option><option selected>64</option><option>128</option><option>256</option></select>
+      <button class="b" id="new">New</button>
+      <button class="b" id="open">Open…</button>
+      <button class="b" id="save">Save .vdag</button>
+    </div>
+    <div class="row">
+      <button class="b" id="undo" title="Undo (Ctrl/⌘ Z)">Undo</button>
+      <button class="b" id="redo" title="Redo (Ctrl/⌘ ⇧ Z)">Redo</button>
+      <label title="Darken voxel edges"><input type="checkbox" id="edges" checked> edges</label>
+    </div>
+    <input type="file" id="fileInput" accept=".vdag" hidden>
+
+    <details id="help">
+      <summary>Keys and mouse</summary>
+      <div class="keys">
+        <kbd>left drag</kbd><span>paint on the plane (off it: orbit)</span>
+        <kbd>right drag</kbd><span>erase with the brush, as DPaint's background colour (B: cut); off the plane, orbit · <kbd>⇧</kbd> pan</span>
+        <kbd>Space drag</kbd><span>orbit anywhere · <kbd>⇧</kbd> pan</span>
+        <kbd>middle drag</kbd><span>pan</span>
+        <kbd>wheel</kbd><span>zoom · <kbd>⇧</kbd> moves the plane</span>
+        <kbd>D E L R O G I P</kbd><span>draw, eraser, line, rectangle, ellipse, fill, eyedropper (or <kbd>,</kbd>), plane</span>
+        <kbd>B</kbd><span>pick up a brush: drag a rectangle (right-drag cuts) · <kbd>⇧B</kbd> the last one · <kbd>.</kbd> the built-in</span>
+        <kbd>x y z</kbd><span>brush: flip ↔, flip ↕, turn a quarter</span>
+        <kbd>h ⇧H</kbd><span>brush: halve, double</span>
+        <kbd>F1 F2 F3</kbd><span>brush mode: Matte, Color, Replace</span>
+        <kbd>⌘/Ctrl C, V</kbd><span>copy the brush as an RGBA PNG (⇧: the whole layer), paste an image as the brush</span>
+        <kbd>⇧ click</kbd><span>draw: a straight line from the last point · shapes: square</span>
+        <kbd>Alt click</kbd><span>eyedropper with any tool</span>
+        <kbd>[ ]</kbd><span>built-in brush size</span>
+        <kbd>↑ ↓</kbd><span>move the plane (⇧ by 8, Alt copies the layer along)</span>
+        <kbd>⇧X ⇧Y ⇧Z</kbd><span>plane axis, turned about the cell under the pointer</span>
+        <kbd>F</kbd><span>plane onto the face under the pointer (⇧: through that voxel)</span>
+        <kbd>V</kbd><span>look at the plane head-on</span>
+        <kbd>C</kbd><span>cut away</span>
+        <kbd>1–9 0</kbd><span>palette colours</span>
+        <kbd>Del</kbd><span>clear the layer</span>
+        <kbd>⌘/Ctrl Z, ⇧Z</kbd><span>undo, redo</span>
+        <kbd>⌘/Ctrl S, O</kbd><span>save, open a .vdag</span>
+        <kbd>Tab</kbd><span>the big view: 3D or the slice in 2D</span>
+        <kbd>wheel on a slice</kbd><span>move the plane</span>
+        <kbd>Home</kbd><span>reset the camera</span>
+      </div>
+    </details>
+  </aside>
+  <div id="status"></div>
+</div>
+<div id="drop">Drop a .vdag world to open it, or an image to make it the brush</div>
+
+<script type="module">
+import {
+  SIZES, AIR, U_AXIS, V_AXIS, cellRgb, rgbOf, hexOf, cellOfHex, createGrid, indexOf, takeDirty, markAll,
+  createPlane, cellOf, uvOf, planeIndex, clampK, rayPlane, cutSide, hiddenBy, raycast,
+  stampOf, createFootprint, strokeLine, constrain, shapeCells, floodCells,
+  createStroke, applyCells, endStroke, createHistory, copySlice, clearSlice, planeOfFace,
+  imageFlip, createBrush, placeHandle, brushCount, pickUp, brushStamp, flipX, flipY, rotate, stretch, halve, fitBrush,
+  brushToRGBA, brushFromRGBA,
+} from './paint-core.js';
+
+const $ = id => document.getElementById(id);
+const canvas = $('view'), sliceCanvas = $('slice');
+const TEST = new URLSearchParams(location.search).has('test');
+
+/* ---- state ------------------------------------------------------------------------
+   Everything the tools read. `grid` and `plane` are paint-core's; the page
+   keeps only what to do with them. */
+const PALETTE = ['#111317', '#3a3f4a', '#6b7280', '#a3a9b5', '#d9dce2', '#ffffff', '#e8e0c9', '#2b6e6e',
+                 '#5c1f1f', '#a8322d', '#e5533d', '#f28c4b', '#f7c25e', '#fff1a8', '#f5d1b5', '#c98f6b',
+                 '#1f3d2b', '#2f6b3a', '#4fa34a', '#9ad16a', '#133a5c', '#1f6fb2', '#3fa7e0', '#8fd8f5',
+                 '#3b2357', '#6b3fa0', '#b067d6', '#f29ac2', '#3d2b1f', '#6e4a2f', '#a8774a', '#d9b48a'];
+const state = {
+  tool: 'brush', size: 1, round: true, filled: false, lock: false, mirror: { u: false, v: false },
+  colour: cellOfHex('#e5533d'), recent: [], cut: false, showPlane: true, onion: true, edges: true,
+  // DPaint's custom brush (null: the built-in round or square one), the last one, the mode and the handle.
+  custom: null, lastCustom: null, mode: 'matte', handleMode: 'centre',
+};
+let grid = null, plane = createPlane(1, 0), history = createHistory(), unsaved = false, fileBase = null;
+
+/* ---- camera -------------------------------------------------------------------------
+   An orbit about `target`, in the stream viewer's convention (camera-core's
+   forwardOf: yaw about +y, pitch up from the horizon), so a saved view is
+   the viewer's { eye, yaw, pitch }. */
+const HALF = 0.45;
+const cam = { target: [32, 16, 32], yaw: -2.4, pitch: -0.62, dist: 120 };
+const forwardOf = (yaw, pitch) => [Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw)];
+const eyeOf = () => { const f = forwardOf(cam.yaw, cam.pitch); return cam.target.map((t, a) => t - cam.dist * f[a]); };
+function resetCamera(){
+  const N = grid.N;
+  Object.assign(cam, { target: [N / 2, N * 0.3, N / 2], yaw: -2.4, pitch: -0.55, dist: N * 2.5 });
+  draw();
+}
+
+/* ---- matrices (column-major, GL's) ---------------------------------------------------- */
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = a => { const l = Math.hypot(...a) || 1; return a.map(v => v / l); };
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+function mul(a, b){
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++){ let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; }
+  return o;
+}
+function invert(m){
+  const a = Array.from(m), inv = new Float64Array(16);
+  inv[0] = a[5]*a[10]*a[15] - a[5]*a[11]*a[14] - a[9]*a[6]*a[15] + a[9]*a[7]*a[14] + a[13]*a[6]*a[11] - a[13]*a[7]*a[10];
+  inv[4] = -a[4]*a[10]*a[15] + a[4]*a[11]*a[14] + a[8]*a[6]*a[15] - a[8]*a[7]*a[14] - a[12]*a[6]*a[11] + a[12]*a[7]*a[10];
+  inv[8] = a[4]*a[9]*a[15] - a[4]*a[11]*a[13] - a[8]*a[5]*a[15] + a[8]*a[7]*a[13] + a[12]*a[5]*a[11] - a[12]*a[7]*a[9];
+  inv[12] = -a[4]*a[9]*a[14] + a[4]*a[10]*a[13] + a[8]*a[5]*a[14] - a[8]*a[6]*a[13] - a[12]*a[5]*a[10] + a[12]*a[6]*a[9];
+  inv[1] = -a[1]*a[10]*a[15] + a[1]*a[11]*a[14] + a[9]*a[2]*a[15] - a[9]*a[3]*a[14] - a[13]*a[2]*a[11] + a[13]*a[3]*a[10];
+  inv[5] = a[0]*a[10]*a[15] - a[0]*a[11]*a[14] - a[8]*a[2]*a[15] + a[8]*a[3]*a[14] + a[12]*a[2]*a[11] - a[12]*a[3]*a[10];
+  inv[9] = -a[0]*a[9]*a[15] + a[0]*a[11]*a[13] + a[8]*a[1]*a[15] - a[8]*a[3]*a[13] - a[12]*a[1]*a[11] + a[12]*a[3]*a[9];
+  inv[13] = a[0]*a[9]*a[14] - a[0]*a[10]*a[13] - a[8]*a[1]*a[14] + a[8]*a[2]*a[13] + a[12]*a[1]*a[10] - a[12]*a[2]*a[9];
+  inv[2] = a[1]*a[6]*a[15] - a[1]*a[7]*a[14] - a[5]*a[2]*a[15] + a[5]*a[3]*a[14] + a[13]*a[2]*a[7] - a[13]*a[3]*a[6];
+  inv[6] = -a[0]*a[6]*a[15] + a[0]*a[7]*a[14] + a[4]*a[2]*a[15] - a[4]*a[3]*a[14] - a[12]*a[2]*a[7] + a[12]*a[3]*a[6];
+  inv[10] = a[0]*a[5]*a[15] - a[0]*a[7]*a[13] - a[4]*a[1]*a[15] + a[4]*a[3]*a[13] + a[12]*a[1]*a[7] - a[12]*a[3]*a[5];
+  inv[14] = -a[0]*a[5]*a[14] + a[0]*a[6]*a[13] + a[4]*a[1]*a[14] - a[4]*a[2]*a[13] - a[12]*a[1]*a[6] + a[12]*a[2]*a[5];
+  inv[3] = -a[1]*a[6]*a[11] + a[1]*a[7]*a[10] + a[5]*a[2]*a[11] - a[5]*a[3]*a[10] - a[9]*a[2]*a[7] + a[9]*a[3]*a[6];
+  inv[7] = a[0]*a[6]*a[11] - a[0]*a[7]*a[10] - a[4]*a[2]*a[11] + a[4]*a[3]*a[10] + a[8]*a[2]*a[7] - a[8]*a[3]*a[6];
+  inv[11] = -a[0]*a[5]*a[11] + a[0]*a[7]*a[9] + a[4]*a[1]*a[11] - a[4]*a[3]*a[9] - a[8]*a[1]*a[7] + a[8]*a[3]*a[5];
+  inv[15] = a[0]*a[5]*a[10] - a[0]*a[6]*a[9] - a[4]*a[1]*a[10] + a[4]*a[2]*a[9] + a[8]*a[1]*a[6] - a[8]*a[2]*a[5];
+  const det = a[0] * inv[0] + a[1] * inv[4] + a[2] * inv[8] + a[3] * inv[12];
+  return Float64Array.from(inv, v => v / det);
+}
+/* The frame's matrices, recomputed from the camera and the canvas's size:
+   the CPU's rays (pointerRay) and the shader's come from the same inverse. */
+function matrices(){
+  const w = canvas.width, h = canvas.height, eye = eyeOf(), f = norm(sub(cam.target, eye));
+  const r = norm(cross(f, [0, 1, 0])), u = cross(r, f);
+  const view = new Float32Array([r[0], u[0], -f[0], 0, r[1], u[1], -f[1], 0, r[2], u[2], -f[2], 0, -dot(r, eye), -dot(u, eye), dot(f, eye), 1]);
+  const near = Math.max(0.05, cam.dist - grid.N * 2) * 0.5, far = cam.dist + grid.N * 3, t = 1 / Math.tan(HALF);
+  const proj = new Float32Array([t * h / w, 0, 0, 0, 0, t, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]);
+  const vp = mul(proj, view);
+  return { vp, inv: invert(vp), eye };
+}
+let M = null;
+// The ray through a point of the canvas (CSS pixels): { o, d }.
+function pointerRay(px, py){
+  const rect = canvas.getBoundingClientRect(), x = 2 * px / rect.width - 1, y = 1 - 2 * py / rect.height, m = M.inv;
+  const un = (z) => { const v = [0, 1, 2, 3].map(r => m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r]); return [v[0] / v[3], v[1] / v[3], v[2] / v[3]]; };
+  const a = un(-1), b = un(1);
+  return { o: M.eye, d: norm(sub(b, a)) };
+}
+// A world point's place on the canvas (CSS pixels), for the tests.
+function screenOf(p){
+  const rect = canvas.getBoundingClientRect(), m = M.vp, c = [0, 1, 2, 3].map(r => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+  return [(c[0] / c[3] * 0.5 + 0.5) * rect.width, (0.5 - c[1] / c[3] * 0.5) * rect.height];
+}
+
+/* ---- GL ------------------------------------------------------------------------------ */
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
+if (!gl) document.body.innerHTML = '<p style="padding:20px">This page needs WebGL2.</p>';
+const FULL_VS = `#version 300 es
+out vec2 vNdc;
+void main(){ vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); vNdc = p; gl_Position = vec4(p, 0.0, 1.0); }`;
+const RAY_FS = `#version 300 es
+precision highp float; precision highp int; precision highp sampler3D; precision highp sampler2D;
+uniform sampler3D uVox;
+uniform sampler2D uOver;
+uniform mat4 uInvVP, uVP;
+uniform vec3 uEye;
+uniform int uN, uAxis, uK, uCut, uGhost, uShowPlane, uEdges;
+uniform float uCutSide;
+uniform ivec4 uHover;
+in vec2 vNdc;
+out vec4 outCol;
+
+int along(ivec3 c){ return uAxis == 0 ? c.x : uAxis == 1 ? c.y : c.z; }
+float alongF(vec3 p){ return uAxis == 0 ? p.x : uAxis == 1 ? p.y : p.z; }
+ivec2 uvCell(ivec3 c){ return uAxis == 0 ? ivec2(c.z, c.y) : uAxis == 1 ? ivec2(c.x, c.z) : ivec2(c.x, c.y); }
+vec2 uvP(vec3 p){ return uAxis == 0 ? p.zy : uAxis == 1 ? p.xz : p.xy; }
+bool outside(ivec3 c){ return any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(uN))); }
+// paint-core's hiddenBy.
+bool hidden(ivec3 c){ return uCut == 1 && float(along(c) - uK) * uCutSide > 0.0; }
+float solidAt(ivec3 c){ return (outside(c) || hidden(c)) ? 0.0 : step(0.5, texelFetch(uVox, c, 0).a); }
+/* The overlay: alpha 1 a ghost cell in its rgb, alpha 1/255 one the tool makes air,
+   alpha 128/255 a pick-up's selection. */
+vec4 overAt(ivec3 c){ return (uGhost > 0 && along(c) == uK) ? texelFetch(uOver, uvCell(c), 0) : vec4(0.0); }
+ivec3 unit(int a){ return a == 0 ? ivec3(1, 0, 0) : a == 1 ? ivec3(0, 1, 0) : ivec3(0, 0, 1); }
+float comp(vec3 v, int a){ return a == 0 ? v.x : a == 1 ? v.y : v.z; }
+float vao(float s1, float s2, float c){ return (s1 > 0.5 && s2 > 0.5) ? 0.0 : (3.0 - s1 - s2 - c) / 3.0; }
+
+/* A face's colour: its light, and the occlusion at its corners from the
+   eight cells round the cell in front of it, blended across the face. */
+vec3 shade(ivec3 c, int axis, ivec3 st, vec3 p, vec3 base, out float edge){
+  ivec3 n = unit(axis) * -(axis == 0 ? st.x : axis == 1 ? st.y : st.z);
+  int a1 = axis == 0 ? 1 : 0, a2 = axis == 2 ? 1 : 2;
+  ivec3 t1 = unit(a1), t2 = unit(a2), f = c + n;
+  float sA = solidAt(f - t1), sB = solidAt(f + t1), sC = solidAt(f - t2), sD = solidAt(f + t2);
+  float o00 = vao(sA, sC, solidAt(f - t1 - t2)), o10 = vao(sB, sC, solidAt(f + t1 - t2));
+  float o01 = vao(sA, sD, solidAt(f - t1 + t2)), o11 = vao(sB, sD, solidAt(f + t1 + t2));
+  vec3 q = p - vec3(c);
+  float s = clamp(comp(q, a1), 0.0, 1.0), r = clamp(comp(q, a2), 0.0, 1.0);
+  float ao = mix(mix(o00, o10, s), mix(o01, o11, s), r);
+  edge = min(min(s, 1.0 - s), min(r, 1.0 - r));
+  vec3 nf = vec3(n);
+  float diff = max(dot(nf, normalize(vec3(0.45, 0.85, 0.3))), 0.0);
+  float amb = 0.5 + 0.2 * nf.y;
+  vec3 col = base * ((amb * (0.45 + 0.55 * ao)) + 0.5 * diff * (0.7 + 0.3 * ao));
+  if (uEdges == 1) col *= mix(0.8, 1.0, smoothstep(0.0, 0.07, edge));
+  return col;
+}
+
+void main(){
+  vec4 a = uInvVP * vec4(vNdc, -1.0, 1.0), b = uInvVP * vec4(vNdc, 1.0, 1.0);
+  vec3 ro = uEye, rd = normalize(b.xyz / b.w - a.xyz / a.w);
+  rd = mix(vec3(1e-7), rd, greaterThan(abs(rd), vec3(1e-7)));
+  float N = float(uN);
+  vec3 col = mix(vec3(0.07, 0.075, 0.09), vec3(0.13, 0.14, 0.165), vNdc.y * 0.5 + 0.5);
+
+  // The plane and the floor, outside any branch, for their derivatives.
+  float pa = alongF(rd), tp = (float(uK) + 0.5 - alongF(ro)) / pa;
+  vec2 puv = uvP(ro + rd * tp), pfw = fwidth(puv);
+  float tf = -ro.y / rd.y;
+  vec2 fuv = (ro + rd * tf).xz, ffw = fwidth(fuv);
+
+  vec3 inv = 1.0 / rd, ta = -ro * inv, tb = (vec3(N) - ro) * inv, t0 = min(ta, tb), t1 = max(ta, tb);
+  float tEnter = max(max(t0.x, t0.y), t0.z), tExit = min(min(t1.x, t1.y), t1.z);
+  ivec3 st = ivec3(rd.x > 0.0 ? 1 : -1, rd.y > 0.0 ? 1 : -1, rd.z > 0.0 ? 1 : -1);
+  bool hit = false, ghost = false;
+  float tHit = 1e30, tGhost = 1e30;
+  int hitAxis = 1, gAxis = 1, mark = 0;
+  ivec3 hc = ivec3(0), gc = ivec3(0);
+  vec3 hitCol = vec3(0), gCol = vec3(0), mCol = vec3(0);
+  if (tExit > max(tEnter, 0.0)){
+    // paint-core's raycast: the entry cell clamped in, then the same steps in the same tie order.
+    float t = max(tEnter, 0.0);
+    int axis = tEnter > 0.0 ? (tEnter == t0.x ? 0 : tEnter == t0.y ? 1 : 2) : 1;
+    ivec3 c = clamp(ivec3(floor(ro + rd * t)), ivec3(0), ivec3(uN - 1));
+    vec3 tD = abs(inv), tN = (vec3(c) + vec3(greaterThan(rd, vec3(0.0))) - ro) * inv;
+    for (int i = 0; i < 1024; i++){
+      if (i > 3 * uN + 3 || outside(c)) break;
+      if (!hidden(c)){
+        vec4 ov = overAt(c);
+        bool paints = ov.a > 0.75;
+        if (paints && uGhost == 1 && !ghost){ ghost = true; tGhost = t; gAxis = axis; gc = c; gCol = ov.rgb; }
+        vec4 v = texelFetch(uVox, c, 0);
+        if (v.a > 0.5){
+          hit = true; tHit = t; hitAxis = axis; hc = c; hitCol = v.rgb;
+          if (ov.a > 0.0){ mark = paints ? (uGhost == 3 ? 3 : 0) : ov.a < 0.25 ? 2 : 4; mCol = ov.rgb; }
+          break;
+        }
+      }
+      if (tN.x < tN.y && tN.x < tN.z){ t = tN.x; tN.x += tD.x; c.x += st.x; axis = 0; }
+      else if (tN.y < tN.z){ t = tN.y; tN.y += tD.y; c.y += st.y; axis = 1; }
+      else { t = tN.z; tN.z += tD.z; c.z += st.z; axis = 2; }
+    }
+  }
+  float edge;
+  if (hit){
+    vec3 p = ro + rd * tHit;
+    col = shade(hc, hitAxis, st, p, hitCol, edge);
+    if (mark == 2) col = mix(col, vec3(0.06, 0.06, 0.08), 0.72);   // what the eraser takes: dark, on any colour
+    if (mark == 3) col = mix(col, shade(hc, hitAxis, st, p, mCol, edge), 0.75);
+    if (mark == 4) col = mix(col, vec3(1.0, 0.85, 0.35), 0.35);       // inside a pick-up's rectangle
+    int face = hitAxis * 2 + ((hitAxis == 0 ? st.x : hitAxis == 1 ? st.y : st.z) < 0 ? 0 : 1);
+    if (uHover.w >= 0 && hc == uHover.xyz && face == uHover.w){
+      col = mix(col, vec3(1.0), 0.18);
+      if (edge < 0.06) col = vec3(1.0, 0.82, 0.3);
+    }
+  } else if (tf > 0.0 && ro.y > 0.0 && all(greaterThanEqual(fuv, vec2(0.0))) && all(lessThan(fuv, vec2(N)))){
+    // The floor: a faint grid every 8, fading where the lines crowd.
+    vec2 g = abs(fract(fuv / 8.0 - 0.5) - 0.5) * 8.0 / max(ffw, vec2(1e-5));
+    float line = (1.0 - clamp(min(g.x, g.y), 0.0, 1.0)) * clamp(1.5 - max(ffw.x, ffw.y) * 0.5, 0.0, 1.0);
+    col = mix(col, vec3(0.16, 0.18, 0.22), 0.55);
+    col = mix(col, vec3(0.3, 0.34, 0.42), line * 0.6);
+  }
+  if (ghost && tGhost <= tHit){
+    vec3 p = ro + rd * tGhost;
+    col = mix(col, shade(gc, gAxis, st, p, gCol, edge) * 1.1 + 0.05, 0.62);
+  }
+  if (uShowPlane == 1 && tp > 0.0 && tp < tHit && all(greaterThanEqual(puv, vec2(0.0))) && all(lessThan(puv, vec2(N)))){
+    // The plane: a tint, each cell's edges (fading where the cells are under ~3 pixels), every 8th bolder.
+    vec2 g1 = abs(fract(puv - 0.5) - 0.5) / max(pfw, vec2(1e-5));
+    vec2 g8 = abs(fract(puv / 8.0 - 0.5) - 0.5) * 8.0 / max(pfw, vec2(1e-5));
+    float minor = (1.0 - clamp(min(g1.x, g1.y), 0.0, 1.0)) * clamp(1.5 - max(pfw.x, pfw.y) * 3.0, 0.0, 1.0);
+    float major = 1.0 - clamp(min(g8.x, g8.y), 0.0, 1.0);
+    vec3 pc = vec3(0.36, 0.62, 1.0);
+    float alpha = 0.08 + 0.16 * minor + 0.4 * major;
+    vec4 po = texelFetch(uOver, ivec2(floor(puv)), 0);
+    if (uGhost > 0 && po.a > 0.0){
+      if (po.a > 0.75){ pc = po.rgb; alpha = max(alpha, 0.5); }
+      else if (po.a < 0.25){ pc = vec3(0.06, 0.06, 0.08); alpha = max(alpha, 0.35); }
+      else { pc = vec3(1.0, 0.85, 0.35); alpha = max(alpha, 0.4); }
+    }
+    col = mix(col, pc, alpha);
+  }
+  outCol = vec4(col, 1.0);
+  vec4 clip = uVP * vec4(ro + rd * tHit, 1.0);
+  gl_FragDepth = hit ? clamp(clip.z / clip.w * 0.5 + 0.5, 0.0, 1.0) : 1.0;
+}`;
+const LINE_VS = `#version 300 es
+uniform mat4 uVP;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec4 aCol;
+out vec4 vCol;
+void main(){ vCol = aCol; gl_Position = uVP * vec4(aPos, 1.0); }`;
+const LINE_FS = `#version 300 es
+precision mediump float;
+in vec4 vCol; out vec4 o;
+void main(){ o = vCol; }`;
+
+function program(vs, fs){
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]){
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++){ const { name } = gl.getActiveUniform(p, i); u[name] = gl.getUniformLocation(p, name); }
+  return { p, u };
+}
+const RAY = program(FULL_VS, RAY_FS), LINES = program(LINE_VS, LINE_FS);
+const emptyVao = gl.createVertexArray();
+const lineVao = gl.createVertexArray(), lineBuf = gl.createBuffer();
+gl.bindVertexArray(lineVao);
+gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+gl.bindVertexArray(null);
+let lineCount = 0, voxTex = null, overTex = null, texN = 0;
+
+function makeTextures(N){
+  if (voxTex) gl.deleteTexture(voxTex);
+  if (overTex) gl.deleteTexture(overTex);
+  voxTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_3D, voxTex);
+  gl.texStorage3D(gl.TEXTURE_3D, 1, gl.RGBA8, N, N, N);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST]]) gl.texParameteri(gl.TEXTURE_3D, k, v);
+  overTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, overTex);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, N, N);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  texN = N;
+}
+/* The cells touched since the last frame, as one box: the grid's buffer
+   read as bytes, with the unpack skips pointing into it, so nothing is copied. */
+function upload(){
+  const d = takeDirty(grid);
+  if (!d) return;
+  const N = grid.N, bytes = new Uint8Array(grid.cells.buffer);
+  gl.bindTexture(gl.TEXTURE_3D, voxTex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.pixelStorei(gl.UNPACK_ROW_LENGTH, N); gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, N);
+  gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, d.lo[0]); gl.pixelStorei(gl.UNPACK_SKIP_ROWS, d.lo[1]); gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, d.lo[2]);
+  gl.texSubImage3D(gl.TEXTURE_3D, 0, d.lo[0], d.lo[1], d.lo[2], d.hi[0] - d.lo[0], d.hi[1] - d.lo[1], d.hi[2] - d.lo[2], gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+  for (const k of [gl.UNPACK_ROW_LENGTH, gl.UNPACK_IMAGE_HEIGHT, gl.UNPACK_SKIP_PIXELS, gl.UNPACK_SKIP_ROWS, gl.UNPACK_SKIP_IMAGES]) gl.pixelStorei(k, 0);
+  sliceDirty = true;
+  uploads++;
+}
+let uploads = 0;
+
+/* The lines: the cube's twelve edges (the three from the origin in x red,
+   y green, z blue) and the plane's rim at its middle. */
+function buildLines(){
+  const N = grid.N, v = [];
+  const seg = (p, q, c) => v.push(...p, ...c, ...q, ...c);
+  const grey = [0.45, 0.5, 0.58, 0.8];
+  for (let a = 0; a < 3; a++){
+    const b = (a + 1) % 3, c = (a + 2) % 3;
+    for (const [ob, oc] of [[0, 0], [N, 0], [0, N], [N, N]]){
+      const p = [0, 0, 0], q = [0, 0, 0];
+      p[b] = q[b] = ob; p[c] = q[c] = oc; q[a] = N;
+      seg(p, q, ob === 0 && oc === 0 ? [[0.95, 0.4, 0.4, 1], [0.45, 0.9, 0.45, 1], [0.45, 0.65, 1, 1]][a] : grey);
+    }
+  }
+  const ua = U_AXIS[plane.axis], va = V_AXIS[plane.axis], corner = (u, w) => { const p = [0, 0, 0]; p[plane.axis] = plane.k + 0.5; p[ua] = u; p[va] = w; return p; };
+  const rim = [0.5, 0.75, 1, 1];
+  seg(corner(0, 0), corner(N, 0), rim); seg(corner(N, 0), corner(N, N), rim); seg(corner(N, N), corner(0, N), rim); seg(corner(0, N), corner(0, 0), rim);
+  gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
+  lineCount = v.length / 7;
+}
+
+/* ---- the overlay: what the tool would do, drawn as ghost voxels ---------------------- */
+/* A cell a word, read by the shader as RGBA: a cell the tool paints is the
+   value it writes (alpha 255), one it makes air OV_AIR, one inside a
+   pick-up's rectangle OV_SELECT. */
+const OV_AIR = 0x01000000, OV_SELECT = 0x80000000;
+let overlay = null, overlayCells = [], overlayDirty = true;
+function setOverlay(cells, select = false){
+  overlayCells = cells;
+  overlay.fill(0);
+  const N = grid.N, erase = (drag?.op ?? opOf()) === 'erase';
+  for (const c of cells) overlay[c[0] + N * c[1]] = select ? OV_SELECT : erase ? OV_AIR : ((c.length > 2 ? c[2] : state.colour) || OV_AIR);
+  overlayDirty = true; sliceDirty = true;
+  draw();
+}
+// 0 nothing shown; 3 recolour (shown only over voxels); 1 everything else.
+const ghostMode = () => {
+  if (state.tool === 'pick' || state.tool === 'plane') return 0;
+  return state.lock && state.tool !== 'eraser' && state.tool !== 'pickup' ? 3 : 1;
+};
+
+/* ---- the frame ---------------------------------------------------------------------- */
+let wanted = false, frames = 0, hover = null;
+function draw(){ wanted = true; }
+function resize(){
+  const dpr = Math.min(2, devicePixelRatio || 1), r = canvas.getBoundingClientRect();
+  const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+  if (canvas.width !== w || canvas.height !== h){ canvas.width = w; canvas.height = h; }
+  sliceDirty = true;
+  draw();
+}
+function render(){
+  M = matrices();
+  upload();
+  if (overlayDirty){
+    gl.bindTexture(gl.TEXTURE_2D, overTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, grid.N, grid.N, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(overlay.buffer));
+    overlayDirty = false;
+  }
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.ALWAYS); gl.depthMask(true);
+  gl.useProgram(RAY.p);
+  const u = RAY.u, eye = M.eye;
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_3D, voxTex); gl.uniform1i(u.uVox, 0);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, overTex); gl.uniform1i(u.uOver, 1);
+  gl.uniformMatrix4fv(u.uInvVP, false, Float32Array.from(M.inv));
+  gl.uniformMatrix4fv(u.uVP, false, M.vp);
+  gl.uniform3fv(u.uEye, eye);
+  gl.uniform1i(u.uN, grid.N); gl.uniform1i(u.uAxis, plane.axis); gl.uniform1i(u.uK, plane.k);
+  gl.uniform1i(u.uCut, state.cut ? 1 : 0); gl.uniform1f(u.uCutSide, cutSide(plane, eye));
+  gl.uniform1i(u.uGhost, overlayCells.length ? ghostMode() : 0);
+  gl.uniform1i(u.uShowPlane, state.showPlane ? 1 : 0); gl.uniform1i(u.uEdges, state.edges ? 1 : 0);
+  const hf = hover?.face;
+  gl.uniform4i(u.uHover, ...(hf ? [...hf.cell, hf.normal.findIndex(n => n) * 2 + (hf.normal.some(n => n > 0) ? 0 : 1)] : [0, 0, 0, -1]));
+  gl.bindVertexArray(emptyVao);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.depthFunc(gl.LEQUAL);
+  gl.useProgram(LINES.p);
+  gl.uniformMatrix4fv(LINES.u.uVP, false, M.vp);
+  gl.bindVertexArray(lineVao);
+  gl.drawArrays(gl.LINES, 0, state.showPlane ? lineCount : lineCount - 8);
+  gl.bindVertexArray(null);
+  frames++;
+  if (sliceDirty) drawSlice();
+  status();
+}
+function loop(){ if (wanted){ wanted = false; render(); } requestAnimationFrame(loop); }
+
+/* ---- the slice panel ------------------------------------------------------------------
+   The plane, a pixel a cell: u to the right, v down for the ground (a map,
+   z towards you) and up where v is y. */
+let sliceDirty = true, sliceImg = null, big2d = false;
+const sliceCanvases = () => big2d ? [sliceCanvas, $('slice2')] : [sliceCanvas];
+const flipV = () => imageFlip(plane);
+const AXIS_NAME = ['x', 'y', 'z'];
+function drawSlice(){
+  sliceDirty = false;
+  const N = grid.N;
+  if (!sliceImg || sliceImg.width !== N) sliceImg = new ImageData(N, N);
+  const px = sliceImg.data, below = { axis: plane.axis, k: plane.k - 1 }, flip = flipV();
+  for (let v = 0; v < N; v++) for (let u = 0; u < N; u++){
+    const row = flip ? N - 1 - v : v, o = 4 * (u + N * row), c = grid.cells[planeIndex(grid, plane, u, v)];
+    let r, g, b;
+    if (c){ [r, g, b] = rgbOf(c); }
+    else {
+      const ch = ((u >> 2) + (v >> 2)) & 1 ? 20 : 26;
+      r = ch; g = ch + 1; b = ch + 4;
+      if (state.onion && below.k >= 0){ const d = grid.cells[planeIndex(grid, below, u, v)]; if (d){ const q = rgbOf(d); r = r * 0.7 + q[0] * 0.3; g = g * 0.7 + q[1] * 0.3; b = b * 0.7 + q[2] * 0.3; } }
+    }
+    const ov = overlay[u + N * v];
+    if (ov){
+      const a = ov >>> 24, q = a === 255 ? rgbOf(ov) : a === 128 ? [255, 215, 90] : [12, 12, 16], t = a === 128 ? 0.4 : 0.65;
+      if (ghostMode() !== 3 || c){ r = r * (1 - t) + q[0] * t; g = g * (1 - t) + q[1] * t; b = b * (1 - t) + q[2] * t; }
+    }
+    px[o] = r; px[o + 1] = g; px[o + 2] = b; px[o + 3] = 255;
+  }
+  const tmp = drawSlice.tmp ??= document.createElement('canvas');
+  tmp.width = N; tmp.height = N;
+  tmp.getContext('2d').putImageData(sliceImg, 0, 0);
+  for (const c of sliceCanvases()) drawSliceOn(c, tmp, flip);
+  $('axU').textContent = `${AXIS_NAME[U_AXIS[plane.axis]]} →`;
+  $('axV').textContent = `${AXIS_NAME[V_AXIS[plane.axis]]} ${flip ? '↑' : '↓'}`;
+}
+function drawSliceOn(canvas2d, tmp, flip){
+  // The canvas at its size on screen in device pixels: a scaled-down canvas drops its 1-pixel lines.
+  const N = grid.N, ctx = canvas2d.getContext('2d'), W = Math.max(N, Math.round(canvas2d.getBoundingClientRect().width * Math.min(2, devicePixelRatio || 1)));
+  if (canvas2d.width !== W){ canvas2d.width = W; canvas2d.height = W; }
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(tmp, 0, 0, W, W);
+  const s = W / N;
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= N; i++){
+    const major = i % 8 === 0;
+    if (!major && s < 6) continue;
+    ctx.strokeStyle = major ? 'rgba(120, 160, 230, 0.35)' : 'rgba(255, 255, 255, 0.06)';
+    const p = Math.round(i * s) + 0.5;
+    ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, W); ctx.moveTo(0, p); ctx.lineTo(W, p); ctx.stroke();
+  }
+  if (hover?.uv){
+    const [u, v] = hover.uv, row = flip ? N - 1 - v : v;
+    ctx.strokeStyle = '#fff'; ctx.strokeRect(Math.round(u * s) + 0.5, Math.round(row * s) + 0.5, Math.max(1, Math.round(s)), Math.max(1, Math.round(s)));
+  }
+}
+function sliceCell(ev){
+  const r = ev.currentTarget.getBoundingClientRect(), N = grid.N;
+  const u = Math.floor((ev.clientX - r.left) / r.width * N), row = Math.floor((ev.clientY - r.top) / r.height * N);
+  if (u < 0 || row < 0 || u >= N || row >= N) return null;
+  return [u, flipV() ? N - 1 - row : row];   // row 0 the top: paint-core's imageFlip
+}
+
+/* ---- tools -------------------------------------------------------------------------- */
+const TOOLS = [
+  { id: 'brush', key: 'D', name: 'Draw', svg: '<path d="M4 20c2.5 0 4-1.5 4-3.5S6.5 13 5 14.5 4 18 4 20z"/><path d="M8.5 15.5 19.5 4.5a1.4 1.4 0 0 1 2 2L10.5 17.5"/>' },
+  { id: 'eraser', key: 'E', name: 'Eraser', svg: '<path d="m7 20-4-4 10-10 7 7-7 7H7z"/><path d="m9 10 6 6"/><path d="M14 20h7"/>' },
+  { id: 'line', key: 'L', name: 'Line', svg: '<path d="M5 19 19 5"/><circle cx="5" cy="19" r="1.6"/><circle cx="19" cy="5" r="1.6"/>' },
+  { id: 'rect', key: 'R', name: 'Rectangle', svg: '<rect x="4" y="6" width="16" height="12" rx="1"/>' },
+  { id: 'ellipse', key: 'O', name: 'Ellipse', svg: '<ellipse cx="12" cy="12" rx="8.5" ry="6.5"/>' },
+  { id: 'fill', key: 'G', name: 'Fill', svg: '<path d="m5 11 6-6 8 8-6 6a2 2 0 0 1-2.8 0L5 13.8A2 2 0 0 1 5 11z"/><path d="M5 12h14"/><path d="M20 16s1.5 2 1.5 3a1.5 1.5 0 0 1-3 0c0-1 1.5-3 1.5-3z"/>' },
+  { id: 'pickup', key: 'B', name: 'Pick up a brush', svg: '<rect x="3.5" y="3.5" width="12" height="12" rx="1" stroke-dasharray="2.5 2"/><path d="M13 13l7.5 7.5"/><path d="M20.5 15.5v5h-5"/>' },
+  { id: 'pick', key: 'I', name: 'Eyedropper', svg: '<path d="m14.5 6.5 3 3"/><path d="M18.5 3.5a2.1 2.1 0 0 1 3 3L19 9l-3-3 2.5-2.5z"/><path d="M16 9 7 18l-3 1 1-3 9-9"/>' },
+  { id: 'plane', key: 'P', name: 'Plane from a face', svg: '<path d="M3 15 12 19l9-4-9-4-9 4z"/><path d="M12 11V3"/><path d="m9 6 3-3 3 3"/>' },
+];
+function setTool(id){
+  state.tool = id;
+  for (const b of $('tools').querySelectorAll('.tool')) b.classList.toggle('on', b.dataset.tool === id);
+  refreshHover();
+}
+const opOf = () => state.tool === 'eraser' ? 'erase' : state.lock ? 'recolour' : 'paint';
+/* DPaint's right button: the same tool with the background colour, which
+   here is air. A custom brush erases its shape (Replace: its rectangle).
+   The tools it works in; in the others the right button orbits, and in
+   the pick-up tool it cuts. */
+const RIGHT_ERASES = new Set(['brush', 'eraser', 'line', 'rect', 'ellipse', 'fill']);
+const rightUses = ev => ev.button === 2 && (RIGHT_ERASES.has(state.tool) || state.tool === 'pickup');
+const opFor = ev => ev.button === 2 ? 'erase' : opOf();
+/* The stamp every drawing tool puts down: the custom brush in its mode (on
+   this plane: which way its rows run), or the built-in one. Kept until any
+   of those change, since a big brush is 65k entries. */
+let stampMemo = null;
+function stamp(){
+  const key = [state.custom, imageFlip(plane), state.mode, state.size, state.round];
+  if (!stampMemo || stampMemo.key.some((k, i) => k !== key[i]))
+    stampMemo = { key, stamp: state.custom ? brushStamp(state.custom, plane, state.mode) : stampOf(state.size, state.round) };
+  return stampMemo.stamp;
+}
+function brushCells(u0, v0, u1, v1){ const fp = createFootprint(grid.N, state.mirror); strokeLine(fp, u0, v0, u1, v1, stamp()); return fp.cells; }
+function shapeFootprint(kind, a, b, shift){
+  let [u1, v1] = b;
+  if (shift) [u1, v1] = constrain(kind === 'line' ? 'line' : 'box', a[0], a[1], u1, v1);
+  if (kind === 'line') return brushCells(a[0], a[1], u1, v1);
+  const fp = createFootprint(grid.N, state.mirror);
+  // A custom brush draws an outline by stamping along it, as DPaint did; a filled shape is the colour.
+  if (state.custom && !state.filled) for (const [u, v] of shapeCells(kind, a[0], a[1], u1, v1, { thick: 1 })) fp.stamp(u, v, stamp());
+  else for (const [u, v] of shapeCells(kind, a[0], a[1], u1, v1, { filled: state.filled, thick: state.size })) fp.add(u, v);
+  return fp.cells;
+}
+// A pick-up's rectangle, shown as the selection.
+const pickRect = (a, b) => shapeCells('rect', a[0], a[1], b[0], b[1], { filled: true });
+function fillCells(u, v){
+  const fp = createFootprint(grid.N, null), N = grid.N, seeds = [[u, v]];
+  if (state.mirror.u) seeds.push([N - 1 - u, v]);
+  if (state.mirror.v) seeds.push([u, N - 1 - v]);
+  if (state.mirror.u && state.mirror.v) seeds.push([N - 1 - u, N - 1 - v]);
+  for (const [a, b] of seeds) if (!fp.has(a, b)) for (const [c, d] of floodCells(grid, plane, a, b)) fp.add(c, d);
+  return fp.cells;
+}
+let drag = null, lastPaint = null;
+function commit(stroke){
+  const e = endStroke(stroke);
+  if (e){ history.push(e); unsaved = true; }
+  buttons();
+  draw();
+}
+function useColour(c){
+  state.colour = c;
+  state.recent = [c, ...state.recent.filter(r => r !== c)].slice(0, 8);
+  colourUi();
+}
+/* The eyedropper: in the 3D view the first voxel the ray meets (the cut-away
+   respected), else the plane's cell; in the slice view the slice's cell. */
+function eyedrop(uv, ray){
+  let c = 0;
+  if (ray){ const h = raycast(grid, ray.o, ray.d, state.cut ? hideFn() : null); if (h) c = grid.cells[indexOf(grid.N, ...h.cell)]; }
+  if (!c && uv) c = grid.cells[planeIndex(grid, plane, uv[0], uv[1])];
+  if (c) useColour(c); else toast('Nothing there to pick');
+}
+const hideFn = () => { const side = cutSide(plane, M.eye); return p => hiddenBy(plane, side, p); };
+
+/* The three steps every tool goes through, from either view: uv the plane
+   cell (or null off the slice), ray the 3D view's pointer ray (null in the
+   slice view). */
+function toolDown(uv, ray, ev){
+  if (ev.altKey && ev.button !== 2 || state.tool === 'pick'){ eyedrop(uv, ray); return true; }
+  if (state.tool === 'plane'){
+    const h = ray && raycast(grid, ray.o, ray.d, state.cut ? hideFn() : null);
+    if (h){ const p = planeOfFace(h, ev.shiftKey); setPlane(p.axis, p.k); } else toast('Click a voxel face to put the plane on it');
+    return true;
+  }
+  if (!uv) return false;
+  const [u, v] = uv, op = opFor(ev);
+  if (state.tool === 'pickup'){
+    drag = { kind: 'pickup', anchor: uv, cur: uv, cut: ev.button === 2 };
+    setOverlay(pickRect(uv, uv), true);
+    return true;
+  }
+  if (state.tool === 'brush' || state.tool === 'eraser'){
+    const stroke = createStroke(grid), from = ev.shiftKey && lastPaint ? lastPaint : uv;
+    applyCells(stroke, plane, brushCells(from[0], from[1], u, v), op, state.colour);
+    drag = { kind: 'brush', stroke, last: uv, op };
+    lastPaint = uv;
+    if (op !== 'erase') useColour(state.colour);
+  } else if (state.tool === 'fill'){
+    const stroke = createStroke(grid);
+    applyCells(stroke, plane, fillCells(u, v), op, state.colour);
+    commit(stroke);
+    if (op !== 'erase') useColour(state.colour);
+  } else {
+    drag = { kind: state.tool, anchor: uv, cur: uv, op };
+    setOverlay(shapeFootprint(state.tool, uv, uv, ev.shiftKey));
+  }
+  draw();
+  return true;
+}
+function toolMove(uv, ev){
+  if (!drag || !uv) return;
+  if (drag.kind === 'pickup'){ drag.cur = uv; setOverlay(pickRect(drag.anchor, uv), true); return; }
+  if (drag.kind === 'brush'){
+    if (uv[0] === drag.last[0] && uv[1] === drag.last[1]) return;
+    applyCells(drag.stroke, plane, brushCells(drag.last[0], drag.last[1], uv[0], uv[1]), drag.op, state.colour);
+    drag.last = uv; lastPaint = uv;
+    draw();
+  } else {
+    drag.cur = uv; drag.shift = ev.shiftKey;
+    setOverlay(shapeFootprint(drag.kind, drag.anchor, uv, ev.shiftKey));
+  }
+}
+function toolUp(ev){
+  if (!drag) return;
+  const d = drag;
+  drag = null;
+  if (d.kind === 'brush') commit(d.stroke);
+  else if (d.kind === 'pickup'){
+    // DPaint's pick-up: the rectangle becomes the brush (a right-drag cuts it out), and the draw tool is next.
+    const b = pickUp(grid, plane, d.anchor[0], d.anchor[1], d.cur[0], d.cur[1], state.handleMode);
+    if (d.cut){ const s = createStroke(grid); applyCells(s, plane, pickRect(d.anchor, d.cur), 'erase'); commit(s); }
+    setCustom(b);
+    toast(`${d.cut ? 'Cut' : 'Picked up'} a ${b.w} × ${b.h} brush, ${brushCount(b)} voxels${brushCount(b) ? '' : ' (all air: it paints only in Replace mode)'}`);
+    setTool('brush');
+    return;
+  } else {
+    const stroke = createStroke(grid);
+    applyCells(stroke, plane, shapeFootprint(d.kind, d.anchor, d.cur, ev?.shiftKey ?? d.shift), d.op, state.colour);
+    lastPaint = d.cur;
+    commit(stroke);
+    if (d.op !== 'erase') useColour(state.colour);
+  }
+  refreshHover();
+}
+// What the tool would do where the pointer is, shown before a click.
+function refreshHover(){
+  if (!grid) return;
+  if (drag && drag.kind !== 'brush') return;
+  const uv = hover?.uv, t = state.tool;
+  if (!uv || t === 'pick' || t === 'plane') return setOverlay([]);
+  if (t === 'pickup') return setOverlay(pickRect(uv, uv), true);
+  if (t === 'brush' || t === 'eraser' || t === 'line') return setOverlay(brushCells(uv[0], uv[1], uv[0], uv[1]));
+  if (t === 'fill') return setOverlay(fillCells(uv[0], uv[1]));
+  setOverlay(shapeFootprint(t, uv, uv, false));
+}
+
+/* ---- the plane ----------------------------------------------------------------------- */
+function setPlane(axis, k){
+  plane = createPlane(axis, clampK(grid.N, k));
+  buildLines();
+  planeUi();
+  sliceDirty = true;
+  refreshHover();
+  draw();
+}
+function movePlane(dk, carry = false){
+  const k = clampK(grid.N, plane.k + dk);
+  if (k === plane.k) return;
+  if (carry){ const s = createStroke(grid); copySlice(s, plane, plane.k, k); commit(s); }
+  setPlane(plane.axis, k);
+}
+// A new axis turns the plane about the cell under the pointer (the plane's own cell when there's none).
+function setAxis(axis){
+  if (axis === plane.axis) return;
+  const at = hover?.uv ? cellOf(plane, ...hover.uv) : hover?.face ? hover.face.cell : null;
+  setPlane(axis, at ? at[axis] : plane.k);
+}
+/* Head-on: square to the plane from the eye's side, framing the slice. From
+   above the ground, and from +z, the screen's axes are the slice panel's
+   (yaw π puts x to the right); from the other sides the view is the panel's
+   mirror, which no camera on that side can help. */
+function headOn(){
+  const side = cutSide(plane, eyeOf()), a = plane.axis, N = grid.N;
+  if (a === 1){ cam.pitch = -side * 1.56; cam.yaw = Math.PI; }
+  else { cam.pitch = 0; cam.yaw = a === 0 ? (side > 0 ? -Math.PI / 2 : Math.PI / 2) : (side > 0 ? Math.PI : 0); }
+  cam.target = [N / 2, N / 2, N / 2];
+  cam.target[a] = plane.k + 0.5;
+  cam.dist = N * 1.25;
+  draw();
+}
+
+/* ---- pointer in the 3D view -------------------------------------------------------- */
+let nav = null, spaceHeld = false, lastPointer = null;
+function hoverAt(px, py){
+  const ray = pointerRay(px, py), hit = rayPlane(plane, grid.N, ray.o, ray.d);
+  const face = state.tool === 'plane' || state.tool === 'pick' ? raycast(grid, ray.o, ray.d, state.cut ? hideFn() : null) : null;
+  hover = { uv: hit ? [hit.u, hit.v] : null, face, ray, at: hit ? cellOf(plane, hit.u, hit.v) : face?.cell ?? null };
+  return hover;
+}
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('pointerdown', ev => {
+  canvas.setPointerCapture(ev.pointerId);
+  if (!M) M = matrices();
+  const px = ev.offsetX, py = ev.offsetY;
+  lastPointer = [px, py];
+  // The right button erases (or, picking up, cuts) on the plane; off it, as with the left, the camera moves.
+  const right = rightUses(ev) && !spaceHeld;
+  const wantsNav = !right && (ev.button === 2 || ev.button === 1 || spaceHeld);
+  if (!wantsNav && (ev.button === 0 || right)){
+    const h = hoverAt(px, py);
+    if (toolDown(h.uv, h.ray, ev)) return;
+  }
+  // Off the plane with a painting tool, or any other button: move the camera.
+  nav = { pan: ev.button === 1 || ev.shiftKey, x: px, y: py };
+  canvas.classList.add('orbit');
+});
+canvas.addEventListener('pointermove', ev => {
+  const px = ev.offsetX, py = ev.offsetY;
+  lastPointer = [px, py];
+  if (!M) return;
+  if (nav){
+    const dx = px - nav.x, dy = py - nav.y;
+    nav.x = px; nav.y = py;
+    if (nav.pan || ev.shiftKey){
+      const f = forwardOf(cam.yaw, cam.pitch), r = norm(cross(f, [0, 1, 0])), u = cross(r, f);
+      const k = 2 * cam.dist * Math.tan(HALF) / Math.max(canvas.getBoundingClientRect().height, 1);
+      cam.target = cam.target.map((t, a) => t - (r[a] * dx - u[a] * dy) * k);
+    } else {
+      cam.yaw -= dx * 0.006;
+      cam.pitch = Math.max(-1.56, Math.min(1.56, cam.pitch - dy * 0.006));
+    }
+    draw();
+    return;
+  }
+  const h = hoverAt(px, py);
+  if (drag) toolMove(h.uv, ev); else refreshHover();
+  draw();
+});
+const endPointer = ev => {
+  if (nav){ nav = null; canvas.classList.remove('orbit'); }
+  if (drag) toolUp(ev);
+};
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('pointerleave', () => { if (!drag && !nav){ hover = null; setOverlay([]); } });
+let wheelAcc = 0;
+canvas.addEventListener('wheel', ev => {
+  ev.preventDefault();
+  if (ev.shiftKey){
+    // A mouse sends ~100 a notch, a trackpad many small ones: a layer every 50.
+    wheelAcc += ev.deltaY || ev.deltaX;
+    while (Math.abs(wheelAcc) >= 50){ movePlane(wheelAcc > 0 ? -1 : 1); wheelAcc -= Math.sign(wheelAcc) * 50; }
+    return;
+  }
+  cam.dist = Math.max(2, Math.min(grid.N * 6, cam.dist * Math.exp(ev.deltaY * (ev.ctrlKey ? 0.01 : 0.0015))));
+  if (lastPointer) hoverAt(...lastPointer), refreshHover();
+  draw();
+}, { passive: false });
+
+/* ---- pointer in the slice panel ------------------------------------------------------ */
+for (const sc of [sliceCanvas, $('slice2')]){
+sc.addEventListener('contextmenu', e => e.preventDefault());
+sc.addEventListener('pointerdown', ev => {
+  if (ev.button !== 0 && !rightUses(ev)) return;
+  sc.setPointerCapture(ev.pointerId);
+  const uv = sliceCell(ev);
+  hover = { uv, face: null, ray: null, at: uv ? cellOf(plane, ...uv) : null };
+  toolDown(uv, null, ev);
+});
+sc.addEventListener('pointermove', ev => {
+  const uv = sliceCell(ev);
+  hover = { uv, face: null, ray: null, at: uv ? cellOf(plane, ...uv) : null };
+  if (drag) toolMove(uv, ev); else refreshHover();
+  sliceDirty = true; draw();
+});
+sc.addEventListener('pointerup', ev => toolUp(ev));
+sc.addEventListener('pointerleave', () => { if (!drag){ hover = null; setOverlay([]); } });
+// The wheel on a slice steps through the layers, as a viewer of scans does.
+sc.addEventListener('wheel', ev => {
+  ev.preventDefault();
+  wheelAcc += ev.deltaY || ev.deltaX;
+  while (Math.abs(wheelAcc) >= 50){ movePlane(wheelAcc > 0 ? -1 : 1); wheelAcc -= Math.sign(wheelAcc) * 50; }
+}, { passive: false });
+}
+function setBig2d(on){
+  big2d = on;
+  $('bigWrap').hidden = !on;
+  sliceDirty = true; hover = null; setOverlay([]);
+  draw();
+}
+
+/* ---- keys ----------------------------------------------------------------------------- */
+addEventListener('keydown', ev => {
+  const typing = ev.target instanceof HTMLInputElement && ev.target.type !== 'checkbox' && ev.target.type !== 'range' || ev.target instanceof HTMLSelectElement;
+  if (typing) return;
+  const mod = ev.ctrlKey || ev.metaKey, k = ev.key;
+  if (mod){
+    const l = k.toLowerCase();
+    if (l === 'z'){ ev.preventDefault(); ev.shiftKey ? redo() : undo(); }
+    else if (l === 'y'){ ev.preventDefault(); redo(); }
+    else if (l === 's'){ ev.preventDefault(); save(); }
+    else if (l === 'o'){ ev.preventDefault(); $('fileInput').click(); }
+    else if (l === 'c'){ ev.preventDefault(); copyBrush(ev.shiftKey); }
+    // ⌘/Ctrl V is left to the browser, whose paste event brings the image (below).
+    return;
+  }
+  // DPaint's brush keys.
+  if (k === 'F1' || k === 'F2' || k === 'F3'){ ev.preventDefault(); setMode(['matte', 'color', 'replace'][Number(k[1]) - 1]); return; }
+  if (k === 'B' && ev.shiftKey){ if (state.lastCustom){ setCustom(state.lastCustom); setTool('brush'); } else toast('No custom brush yet: pick one up (B)'); return; }
+  if (k === '.'){ setCustom(null); setSize(1); return; }
+  if (k === ','){ setTool('pick'); return; }
+  if (!ev.shiftKey && (k === 'x' || k === 'y' || k === 'z' || k === 'h')){ transformBrush(k); return; }
+  if (k === 'H' && ev.shiftKey){ transformBrush('H'); return; }
+  if (k === ' '){ spaceHeld = true; ev.preventDefault(); return; }
+  if (k === 'Tab'){ ev.preventDefault(); setBig2d(!big2d); return; }
+  if (k === 'ArrowUp' || k === 'PageUp' || k === 'ArrowDown' || k === 'PageDown'){
+    ev.preventDefault();
+    const s = (k === 'ArrowUp' || k === 'PageUp' ? 1 : -1) * (ev.shiftKey ? 8 : 1);
+    movePlane(s, ev.altKey && !ev.shiftKey);
+    return;
+  }
+  const tool = TOOLS.find(t => t.key === k.toUpperCase());
+  if (tool && !ev.altKey){ setTool(tool.id); return; }
+  const l = k.toLowerCase();
+  if ((l === 'x' || l === 'y' || l === 'z') && ev.shiftKey) setAxis('xyz'.indexOf(l));
+  else if (k === '[' || k === ']'){ setSize(state.size + (k === ']' ? 1 : -1) * (ev.shiftKey ? 4 : 1)); }
+  else if (l === 'f'){
+    const r = lastPointer && hoverAt(...lastPointer), h = r && raycast(grid, r.ray.o, r.ray.d, state.cut ? hideFn() : null);
+    if (h){ const p = planeOfFace(h, ev.shiftKey); setPlane(p.axis, p.k); } else toast('Point at a voxel face first');
+  }
+  else if (l === 'v') headOn();
+  else if (l === 'c'){ state.cut = !state.cut; $('cut').checked = state.cut; draw(); }
+  else if (k === 'Delete' || k === 'Backspace'){ const s = createStroke(grid); clearSlice(s, plane); commit(s); }
+  else if (k === 'Home') resetCamera();
+  else if (/^[0-9]$/.test(k)){ const i = (Number(k) + 9) % 10; useColour(cellOfHex(PALETTE[i])); }
+});
+addEventListener('keyup', ev => { if (ev.key === ' ') spaceHeld = false; });
+addEventListener('blur', () => { spaceHeld = false; });
+
+/* ---- undo, files ---------------------------------------------------------------------- */
+function undo(){ if (drag) return; if (history.undo(grid)){ unsaved = true; buttons(); refreshHover(); draw(); } }
+function redo(){ if (drag) return; if (history.redo(grid)){ unsaved = true; buttons(); refreshHover(); draw(); } }
+function newGrid(N, cells = null){
+  grid = createGrid(N, cells);
+  overlay = new Uint32Array(N * N); overlayCells = [];
+  if (texN !== N || !voxTex) makeTextures(N);
+  markAll(grid);
+  history.clear(); drag = null; lastPaint = null; hover = null;
+  $('layer').max = N - 1;
+  $('sizeSel').value = String(N);
+  setPlane(1, 0);
+  resetCamera();
+  buttons();
+}
+let fileApi = null;
+const files = () => fileApi ??= import('./file-core.js');
+async function save(){
+  if (!grid.count){ toast('Nothing to save: the world is empty'); return null; }
+  const { writeGrid } = await files(), t0 = performance.now();
+  toast('Saving…', 0);
+  const eye = eyeOf(), bytes = await writeGrid(grid, { view: { eye, yaw: cam.yaw, pitch: cam.pitch } });
+  const name = `${fileBase ?? `editor-${grid.N}`}.vdag`;
+  if (!TEST || window.__editor.download){
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+    a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  unsaved = false;
+  toast(`Saved ${name}: ${grid.count.toLocaleString()} voxels, ${(bytes.length / 1024).toFixed(1)} KB, ${Math.round(performance.now() - t0)} ms`);
+  return bytes;
+}
+async function openFile(file){
+  if (!file) return;
+  if (unsaved && grid.count && !TEST && !confirm('Open a file and lose the unsaved painting?')) return;
+  try {
+    toast(`Opening ${file.name}…`, 0);
+    const { openGrid } = await files(), t0 = performance.now();
+    const r = await openGrid(new Uint8Array(await file.arrayBuffer()));
+    newGrid(r.grid.N, r.grid.cells);
+    if (r.view && r.saved){
+      cam.yaw = r.view.yaw; cam.pitch = Math.max(-1.56, Math.min(1.56, r.view.pitch));
+      cam.dist = Math.max(2, Math.min(grid.N * 6, Math.hypot(...sub(r.view.eye, cam.target))));
+    }
+    fileBase = file.name.replace(/\.vdag$/i, '');
+    unsaved = false;
+    const how = r.saved ? 'as saved' : `${r.lod ? `at lod ${r.lod} (every ${2 ** r.lod}³ a voxel)` : 'at full detail'}${r.coloured ? '' : ', no colour: the gamut'}`;
+    toast(`${file.name}: ${grid.count.toLocaleString()} voxels in ${grid.N}³, ${how}${r.worlds > 1 ? ` (the first of ${r.worlds} worlds)` : ''}, ${Math.round(performance.now() - t0)} ms`, 6000);
+    window.__editor.opened = { ...r, grid: undefined, file: file.name };
+  } catch (e){
+    toast(`Couldn't open ${file.name}: ${e.message ?? e}`, 6000);
+    window.__editor.openError = String(e.message ?? e);
+  }
+}
+$('fileInput').addEventListener('change', ev => { openFile(ev.target.files[0]); ev.target.value = ''; });
+addEventListener('dragover', ev => { ev.preventDefault(); $('drop').style.display = 'grid'; });
+addEventListener('dragleave', ev => { if (!ev.relatedTarget) $('drop').style.display = 'none'; });
+addEventListener('drop', ev => {
+  ev.preventDefault(); $('drop').style.display = 'none';
+  const f = ev.dataTransfer.files[0];
+  if (f && f.type.startsWith('image/')) loadBrushImage(f, f.name); else openFile(f);
+});
+addEventListener('beforeunload', ev => { if (unsaved && grid.count && !TEST){ ev.preventDefault(); ev.returnValue = ''; } });
+
+/* ---- brushes: DPaint's, and the clipboard ----------------------------------------------- */
+function setCustom(b){
+  state.custom = b;
+  if (b) state.lastCustom = b;
+  brushUi(); refreshHover();
+}
+function setMode(m){ state.mode = m; brushUi(); refreshHover(); }
+function transformBrush(k){
+  if (!state.custom){ toast('Transforms are for a custom brush: pick one up first (B)'); return; }
+  const f = { x: flipX, y: flipY, z: rotate, h: halve, H: b => stretch(b, 2, 2) }[k], b = f(state.custom);
+  if (b === state.custom) toast('The brush is as big as it gets'); else setCustom(b);
+}
+// The brush, or with none (or `layer`) the whole layer: each plane is a canvas, N × N, air transparent.
+const layerBrush = () => pickUp(grid, plane, 0, 0, grid.N - 1, grid.N - 1);
+function pngOf(b){
+  const c = document.createElement('canvas');
+  c.width = b.w; c.height = b.h;
+  c.getContext('2d').putImageData(new ImageData(brushToRGBA(b), b.w, b.h), 0, 0);
+  return new Promise((res, rej) => c.toBlob(bl => bl ? res(bl) : rej(new Error('no PNG')), 'image/png'));
+}
+/* Copy as an RGBA PNG. The ClipboardItem is made in the key's own task with
+   the PNG as a promise, which Safari requires; a browser that can't put an
+   image on the clipboard is told to use Save .png. */
+function copyBrush(layer = false){
+  const b = layer || !state.custom ? layerBrush() : state.custom, what = layer || !state.custom ? `the layer (${AXIS_NAME[plane.axis]} = ${plane.k})` : 'the brush';
+  if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined'){ toast('This browser can\'t put an image on the clipboard: use save .png'); return Promise.resolve(false); }
+  return navigator.clipboard.write([new ClipboardItem({ 'image/png': pngOf(b) })])
+    .then(() => { toast(`Copied ${what}: a ${b.w} × ${b.h} RGBA PNG`); return true; },
+          e => { toast(`Couldn't copy (${e.message}): save .png works instead`, 5000); return false; });
+}
+/* An image (a Blob) as the brush: alpha 128 and over is a voxel, the rest
+   air. Decoded with no colour-space conversion and no premultiplying, so a
+   PNG copied from here comes back exactly; halved until it fits the grid. */
+async function imageBrush(blob){
+  const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  const c = document.createElement('canvas');
+  c.width = bmp.width; c.height = bmp.height;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bmp, 0, 0);
+  return brushFromRGBA(c.width, c.height, ctx.getImageData(0, 0, c.width, c.height).data, 128, state.handleMode);
+}
+async function loadBrushImage(blob, from){
+  try {
+    const { brush, halvings } = fitBrush(await imageBrush(blob), grid.N);
+    setCustom(brush); setTool('brush');
+    toast(`A ${brush.w} × ${brush.h} brush from ${from}, ${brushCount(brush)} voxels${halvings ? `, halved ${halvings === 1 ? 'once' : `${halvings} times`} to fit ${grid.N}` : ''}`);
+    window.__editor.pasted = { w: brush.w, h: brush.h, from };
+  } catch (e){ toast(`Couldn't read the image: ${e.message ?? e}`, 5000); }
+}
+addEventListener('paste', ev => {
+  if (ev.target instanceof HTMLInputElement && ev.target.type === 'text') return;
+  const item = [...(ev.clipboardData?.items ?? [])].find(i => i.kind === 'file' && i.type.startsWith('image/'));
+  if (!item){ toast('Nothing to paste: the clipboard holds no image'); return; }
+  ev.preventDefault();
+  loadBrushImage(item.getAsFile(), 'the clipboard');
+});
+async function pasteButton(){
+  try {
+    for (const it of await navigator.clipboard.read()){
+      const type = it.types.find(t => t.startsWith('image/'));
+      if (type){ await loadBrushImage(await it.getType(type), 'the clipboard'); return; }
+    }
+    toast('Nothing to paste: the clipboard holds no image');
+  } catch (e){ toast(`Couldn't read the clipboard (${e.message}): ⌘/Ctrl V works without asking`, 5000); }
+}
+async function savePng(){
+  const b = state.custom ?? layerBrush(), a = document.createElement('a');
+  a.href = URL.createObjectURL(await pngOf(b));
+  a.download = state.custom ? `brush-${b.w}x${b.h}.png` : `layer-${AXIS_NAME[plane.axis]}${plane.k}.png`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+// The brush with its top-left at the layer's top-left: a whole layer pasted back where it was.
+function stampAtCorner(){
+  if (!state.custom){ toast('Pick up or paste a brush first'); return; }
+  const b = placeHandle(createBrush(state.custom.w, state.custom.h, state.custom.px), 'tl'), N = grid.N, fp = createFootprint(N, state.mirror);
+  fp.stamp(0, imageFlip(plane) ? N - 1 : 0, brushStamp(b, plane, state.mode));
+  const s = createStroke(grid);
+  applyCells(s, plane, fp.cells, opOf(), state.colour);
+  commit(s);
+}
+function drawBrushView(){
+  const c = $('brushView'), ctx = c.getContext('2d'), W = c.width;
+  ctx.fillStyle = '#0c0e11'; ctx.fillRect(0, 0, W, W);
+  const b = state.custom ?? createBrush(state.size, state.size, Uint32Array.from(stampOf(state.size, state.round), () => 0));
+  if (!state.custom){
+    // The built-in brush: its cells in the colour.
+    const st = stampOf(state.size, state.round), s = Math.min(W / state.size, 8), o = (W - s * state.size) / 2, lo = -Math.floor((state.size - 1) / 2);
+    ctx.fillStyle = hexOf(state.colour);
+    for (const [i, j] of st) ctx.fillRect(o + (i - lo) * s, o + (j - lo) * s, Math.ceil(s), Math.ceil(s));
+    return;
+  }
+  const s = Math.min(W / b.w, W / b.h, 8), ox = (W - s * b.w) / 2, oy = (W - s * b.h) / 2;
+  for (let y = 0; y < b.h; y++) for (let x = 0; x < b.w; x++){
+    const v = b.px[x + b.w * y];
+    if (!v) continue;
+    ctx.fillStyle = state.mode === 'color' ? hexOf(state.colour) : hexOf(v);
+    ctx.fillRect(ox + x * s, oy + y * s, Math.ceil(s), Math.ceil(s));
+  }
+  ctx.strokeStyle = 'rgba(255, 215, 90, 0.9)';
+  ctx.strokeRect(ox + b.handle[0] * s + 0.5, oy + b.handle[1] * s + 0.5, Math.max(1, s - 1), Math.max(1, s - 1));
+}
+
+/* ---- the panel ----------------------------------------------------------------------- */
+let toastTimer = 0;
+function toast(text, ms = 2600){
+  const t = $('toast');
+  t.textContent = text; t.style.display = 'block';
+  clearTimeout(toastTimer);
+  if (ms) toastTimer = setTimeout(() => { t.style.display = 'none'; }, ms);
+}
+function buildUi(){
+  const tools = $('tools');
+  TOOLS.forEach((t, i) => {
+    if (i === 6 || i === 8) tools.insertAdjacentHTML('beforeend', '<div class="sep"></div>');
+    const b = document.createElement('button');
+    b.className = 'tool'; b.dataset.tool = t.id; b.title = `${t.name} (${t.key})`; b.setAttribute('aria-label', t.name);
+    b.innerHTML = `<svg viewBox="0 0 24 24">${t.svg}</svg><span class="key">${t.key}</span>`;
+    b.onclick = () => setTool(t.id);
+    tools.append(b);
+  });
+  const pal = $('palette');
+  PALETTE.forEach((h, i) => {
+    const b = document.createElement('button');
+    b.className = 'sw'; b.style.background = h; b.title = i < 10 ? `${h} (${(i + 1) % 10})` : h; b.dataset.hex = h;
+    b.onclick = () => useColour(cellOfHex(h));
+    pal.append(b);
+  });
+  $('picker').addEventListener('input', ev => useColour(cellOfHex(ev.target.value)));
+  $('hex').addEventListener('change', ev => { const v = ev.target.value.trim(); if (/^#?[0-9a-f]{6}$/i.test(v)) useColour(cellOfHex(v)); else colourUi(); });
+  $('lock').addEventListener('change', ev => { state.lock = ev.target.checked; refreshHover(); });
+  $('size').addEventListener('input', ev => { setCustom(null); setSize(Number(ev.target.value)); });
+  $('pickupBtn').onclick = () => setTool('pickup');
+  $('builtin').onclick = () => setCustom(null);
+  $('restore').onclick = () => { if (state.lastCustom){ setCustom(state.lastCustom); setTool('brush'); } else toast('No custom brush yet: pick one up (B)'); };
+  $('mMatte').onclick = () => setMode('matte'); $('mColor').onclick = () => setMode('color'); $('mReplace').onclick = () => setMode('replace');
+  $('tFlipX').onclick = () => transformBrush('x'); $('tFlipY').onclick = () => transformBrush('y'); $('tRot').onclick = () => transformBrush('z');
+  $('tHalf').onclick = () => transformBrush('h'); $('tDouble').onclick = () => transformBrush('H');
+  $('handleSel').addEventListener('change', ev => {
+    state.handleMode = ev.target.value;
+    if (state.custom) setCustom(placeHandle(createBrush(state.custom.w, state.custom.h, state.custom.px), state.handleMode)); else brushUi();
+  });
+  $('copyBrush').onclick = () => copyBrush(false);
+  $('pasteBrush').onclick = pasteButton;
+  $('savePng').onclick = savePng;
+  $('loadPng').onclick = () => $('pngInput').click();
+  $('pngInput').addEventListener('change', ev => { const f = ev.target.files[0]; if (f) loadBrushImage(f, f.name); ev.target.value = ''; });
+  $('stampCorner').onclick = stampAtCorner;
+  $('round').onclick = () => { state.round = true; brushUi(); refreshHover(); };
+  $('square').onclick = () => { state.round = false; brushUi(); refreshHover(); };
+  $('filled').addEventListener('change', ev => { state.filled = ev.target.checked; refreshHover(); });
+  $('mirU').onclick = () => { state.mirror.u = !state.mirror.u; brushUi(); refreshHover(); };
+  $('mirV').onclick = () => { state.mirror.v = !state.mirror.v; brushUi(); refreshHover(); };
+  ['axX', 'axY', 'axZ'].forEach((id, a) => { $(id).onclick = () => setPlane(a, plane.k); });
+  $('layer').addEventListener('input', ev => setPlane(plane.axis, Number(ev.target.value)));
+  $('up').onclick = () => movePlane(1); $('down').onclick = () => movePlane(-1);
+  $('copyUp').onclick = () => movePlane(1, true); $('copyDown').onclick = () => movePlane(-1, true);
+  $('clear').onclick = () => { const s = createStroke(grid); clearSlice(s, plane); commit(s); };
+  $('cut').addEventListener('change', ev => { state.cut = ev.target.checked; draw(); });
+  $('showPlane').addEventListener('change', ev => { state.showPlane = ev.target.checked; draw(); });
+  $('onion').addEventListener('change', ev => { state.onion = ev.target.checked; sliceDirty = true; draw(); });
+  $('edges').addEventListener('change', ev => { state.edges = ev.target.checked; draw(); });
+  $('face').onclick = headOn;
+  $('new').onclick = () => {
+    if (unsaved && grid.count && !TEST && !confirm('Start a new world and lose the unsaved painting?')) return;
+    fileBase = null; unsaved = false; newGrid(Number($('sizeSel').value));
+  };
+  $('open').onclick = () => $('fileInput').click();
+  $('save').onclick = () => save();
+  $('undo').onclick = undo; $('redo').onclick = redo;
+  // The panel's buttons shouldn't keep the focus: the keys are the view's.
+  for (const b of document.querySelectorAll('button')) b.addEventListener('mouseup', () => b.blur());
+}
+function setSize(s){ state.size = Math.max(1, Math.min(32, s | 0)); if (state.custom) state.custom = null; brushUi(); refreshHover(); }
+function colourUi(){
+  const h = hexOf(state.colour);
+  $('current').style.background = h; $('picker').value = h; $('hex').value = h; $('hexOut').textContent = h;
+  for (const b of $('palette').children) b.classList.toggle('on', b.dataset.hex === h);
+  const rec = $('recent');
+  if (!state.custom || state.mode === 'color') drawBrushView();
+  rec.replaceChildren(...state.recent.map(c => { const b = document.createElement('button'); b.className = 'sw'; b.style.background = hexOf(c); b.title = hexOf(c); b.onclick = () => useColour(c); return b; }));
+  refreshHover();
+}
+function brushUi(){
+  const b = state.custom;
+  $('size').value = state.size;
+  $('sizeOut').textContent = b ? `${b.w} × ${b.h} · ${state.mode}` : `${state.size} ${state.round ? 'round' : 'square'}`;
+  for (const [id, m] of [['mMatte', 'matte'], ['mColor', 'color'], ['mReplace', 'replace']]) $(id).classList.toggle('on', state.mode === m);
+  $('builtin').classList.toggle('on', !b);
+  for (const id of ['tFlipX', 'tFlipY', 'tRot', 'tHalf', 'tDouble', 'stampCorner']) $(id).disabled = !b;
+  $('restore').disabled = !state.lastCustom;
+  $('handleSel').value = state.handleMode;
+  drawBrushView();
+  $('round').classList.toggle('on', state.round); $('square').classList.toggle('on', !state.round);
+  $('mirU').classList.toggle('on', state.mirror.u); $('mirV').classList.toggle('on', state.mirror.v);
+}
+function planeUi(){
+  ['axX', 'axY', 'axZ'].forEach((id, a) => $(id).classList.toggle('on', a === plane.axis));
+  $('layer').value = plane.k;
+  $('planeOut').textContent = `${AXIS_NAME[plane.axis]} = ${plane.k}`;
+}
+function buttons(){
+  $('undo').disabled = !history.canUndo; $('redo').disabled = !history.canRedo;
+  $('countOut').textContent = `${grid.count.toLocaleString()} voxels · ${grid.N}³`;
+}
+function status(){
+  const at = hover?.at, t = TOOLS.find(t => t.id === state.tool);
+  const c = at ? grid.cells[indexOf(grid.N, ...at)] : 0;
+  $('status').innerHTML = `<span><b>${t.name}</b></span>` +
+    `<span>${at ? `x <b>${at[0]}</b> y <b>${at[1]}</b> z <b>${at[2]}</b>${c ? ` · ${hexOf(c)}` : ''}` : '—'}</span>` +
+    `<span>plane <b>${AXIS_NAME[plane.axis]} = ${plane.k}</b>${state.cut ? ' · cut away' : ''}</span>` +
+    `<span>${grid.count.toLocaleString()} voxels</span>` + (unsaved ? '<span>unsaved</span>' : '');
+  $('hint').innerHTML = grid.count ? '' : 'Paint on the <b>blue plane</b>. <b>↑ ↓</b> move it, <b>X Y Z</b> turn it, <b>F</b> puts it on a face. <b>Right-drag</b> orbits, <b>wheel</b> zooms.';
+}
+
+/* ---- start ------------------------------------------------------------------------- */
+buildUi();
+newGrid(64);
+setTool('brush'); colourUi(); brushUi();
+new ResizeObserver(resize).observe(canvas);
+resize();
+render();
+requestAnimationFrame(loop);
+
+/* The tests' handle (editor/test/browser/editor.test.js). */
+window.__editor = {
+  ready: true, state, download: false,
+  get grid(){ return grid; }, get plane(){ return plane; }, get cam(){ return cam; }, get frames(){ return frames; }, get uploads(){ return uploads; },
+  get history(){ return { undo: history.depth, canRedo: history.canRedo }; },
+  setTool, setPlane, setSize, setBig2d, setCustom, setMode, copyBrush,
+  get brush(){ return state.custom; },
+  brushRGBA(){ const b = state.custom; return b ? { w: b.w, h: b.h, rgba: Array.from(brushToRGBA(b)) } : null; },
+  // The current brush as a PNG (base64), the clipboard's bytes, for the tests.
+  async brushPNG(layer = false){ const bl = await pngOf(layer || !state.custom ? layerBrush() : state.custom); return btoa(String.fromCharCode(...new Uint8Array(await bl.arrayBuffer()))); }, useColour, newGrid, save, headOn, resetCamera,
+  render(){ render(); return gl.getError(); },
+  screenOf(p){ M = matrices(); return screenOf(p); },
+  // The canvas's pixel under a CSS point, from a frame drawn now.
+  pixel(px, py){
+    render();
+    const r = canvas.getBoundingClientRect(), x = Math.floor(px / r.width * canvas.width), y = canvas.height - 1 - Math.floor(py / r.height * canvas.height), out = new Uint8Array(4);
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    return Array.from(out);
+  },
+  // A hash of the grid, the tests' cell-for-cell compare (FNV-1a over the words).
+  hash(){ let h = 0x811c9dc5; for (const c of grid.cells){ h = Math.imul(h ^ c, 16777619) >>> 0; } return h; },
+  // What the CPU ray says is under a CSS point: the hit's cell, or null.
+  cpuHit(px, py){ M = matrices(); const r = pointerRay(px, py), h = raycast(grid, r.o, r.d, state.cut ? hideFn() : null); return h ? h.cell : null; },
+};
+</script>
+</body>
+</html>
