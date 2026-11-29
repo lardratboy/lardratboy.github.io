@@ -1,6 +1,7 @@
-import {materials,TILE_HEIGHT,SCALE,TILE} from './terrain.js';
+import {materials,TILE_HEIGHT,SCALE,TILE,isWater} from './terrain.js';
 import {lodLevels} from './grid.js';
 import {RUBBLE_STRIDE} from './destruction.js';
+import {WILDLIFE_STRIDE} from './wildlife-models.js';
 const WALK_FOV=2*Math.atan(1/1.52), RUN_FOV_BOOST=3*Math.PI/180;
 const vertex=`#version 300 es
 precision highp float;
@@ -9,6 +10,7 @@ layout(location=0) in vec3 origin;
 layout(location=1) in vec2 extent;
 layout(location=2) in vec3 attr;
 layout(location=3) in vec4 orientation;
+layout(location=4) in vec3 boxSize;
 uniform vec3 tile;
 uniform vec3 eye, forward, right, up, shadowCenter;
 uniform vec2 projection;
@@ -44,7 +46,7 @@ void main(){
  normal=(axis==0?vec3(1,0,0):axis==1?vec3(0,1,0):vec3(0,0,1))*(f%2==0?-1.:1.);
  if(airborne){
    if(f%2==1)offset+=normal;
-   offset=rotateVoxel((offset-.5)*(spark==1?attr.x:1.));
+   offset=rotateVoxel((offset-.5)*(spark==1?vec3(attr.x):boxSize));
    normal=rotateVoxel(normal);
  }
  pos=(origin+offset)/8.+tile;
@@ -69,7 +71,7 @@ flat in highp uint field;
 flat in vec3 normal;
 uniform vec3 palette[16],eye,shadowCenter;
 uniform highp sampler2DShadow shadows;
-uniform bool depthOnly;
+uniform bool depthOnly,waterDepth,underwater;
 uniform float time;
 uniform float viewDistanceScale;
 out vec4 color;
@@ -84,7 +86,7 @@ float shadow(){
  return mix(1.,s/9.,fade);
 }
 void main(){
- if(depthOnly){color=vec4(1);return;}
+ if(depthOnly||waterDepth){color=vec4(1);return;}
  if(spark==1){
    color=vec4(vec3((field>>20u)&255u,(field>>12u)&255u,(field>>4u)&255u)/255.,1.);
    return;
@@ -126,15 +128,20 @@ void main(){
  vec3 lighting=vec3(.68,.75,.80)+nd*sh*vec3(.43,.35,.225);
  lighting*=.92+.08*normal.y;
  vec3 result=(base+variation)*lighting;
+ float alpha=1.;
  if(material==7){
    vec2 w=floor(pos.xz*8.)/8.;float rip=sin(w.y*4.+sin(w.x*1.6+time*.54)+time*.85);
    float flash=step(.93,rip)*step(.12,sin(w.x*3.2+w.y*.3+time*.47));
-   result=mix(vec3(.16,.52,.55),vec3(.38,.70,.68),sh*.72+.19*block)+flash*vec3(.14,.13,.09)*sh;
+   float facing=abs(dot(normalize(eye-pos),normal));
+   float sheen=pow(1.-facing,3.);
+   vec3 tint=painted?base:mix(vec3(.12,.43,.49),vec3(.26,.62,.66),sh*.76+.14*block);
+   result=mix(tint,vec3(.63,.80,.82),sheen*.48)+flash*vec3(.20,.23,.20)*sh;
+   alpha=mix(.34,.74,sheen)+flash*.14;
+   if(underwater)alpha*=.62;
  }
- if(material==7 && painted)result=base*(.76+.24*sh)+.35*(result-palette[7]);
- float fog=smoothstep(40.,139.,dist/viewDistanceScale)*.91;
- result=mix(result,vec3(.73,.82,.78),fog);
- color=vec4(result,1);
+ float fog=underwater?1.-exp(-dist*.057):smoothstep(40.,139.,dist/viewDistanceScale)*.91;
+ result=mix(result,underwater?vec3(.13,.40,.46):vec3(.73,.82,.78),fog);
+ color=vec4(result,alpha);
 }`;
 const skyVertex=`#version 300 es
 out vec2 uv;
@@ -178,6 +185,23 @@ function program(gl,vert,frag) {
   }
   return {p,u:locations};
 }
+
+// Keep the worker mesh format and its total byte count. Only mixed uploads
+// need a copy to put water after the opaque instances in the same GPU buffer.
+export function partitionWater(mesh){
+  let solid=0;
+  for(let i=6;i<mesh.length;i+=8)if(!isWater(mesh[i]))solid++;
+  if(!solid||solid===mesh.length/8)return {mesh,solid};
+  const ordered=new Uint16Array(mesh.length);
+  let a=0,b=solid*8;
+  for(let i=0;i<mesh.length;i+=8){
+    const water=isWater(mesh[i+6]),start=water?b:a;
+    for(let j=0;j<8;j++)ordered[start+j]=mesh[i+j];
+    if(water)b+=8;else a+=8;
+  }
+  return {mesh:ordered,solid};
+}
+
 export class Renderer {
   constructor(canvas){
     const gl=this.gl=canvas.getContext('webgl2',{alpha:false,antialias:true,powerPreference:'high-performance'});
@@ -195,28 +219,35 @@ export class Renderer {
     if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Shadow buffer unavailable');
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     this.wireframe=false;this.showLod=false;this.viewDistanceScale=1;this.shadowPos=[1e6,0,0];this.dirty=true;
-    this.rubbleVao=gl.createVertexArray();this.rubbleBuffer=gl.createBuffer();
-    gl.bindVertexArray(this.rubbleVao);gl.bindBuffer(gl.ARRAY_BUFFER,this.rubbleBuffer);
-    for(const [location,size,offset] of [[0,3,0],[2,3,12],[3,4,24]]){
+    const body=[[0,3,0],[2,3,12],[3,4,24]];
+    this.rubble=this.instanceBatch(RUBBLE_STRIDE*4,gl.FLOAT,body);
+    this.wildlife=this.instanceBatch(WILDLIFE_STRIDE*4,gl.FLOAT,[...body,[4,3,40]]);
+    gl.vertexAttrib3f(4,1,1,1);
+  }
+  instanceBatch(stride,type,layout,buf=this.gl.createBuffer(),start=0){
+    const gl=this.gl,vao=gl.createVertexArray();
+    gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+    for(const [location,size,offset] of layout){
       gl.enableVertexAttribArray(location);
-      gl.vertexAttribPointer(location,size,gl.FLOAT,false,RUBBLE_STRIDE*4,offset);
+      gl.vertexAttribPointer(location,size,type,false,stride,start+offset);
       gl.vertexAttribDivisor(location,1);
     }
     gl.bindVertexArray(null);
+    return {vao,buf};
   }
   upload(arr){
-    const gl=this.gl, vao=gl.createVertexArray(),buf=gl.createBuffer();
-    gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,arr,gl.STATIC_DRAW);
-    for(const [i,n,off] of [[0,3,0],[1,2,6],[2,3,10]]){
-      gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.UNSIGNED_SHORT,false,16,off);gl.vertexAttribDivisor(i,1);
-    }
-    gl.bindVertexArray(null);this.dirty=true;return {vao,buf,count:arr.length/8,byteLength:arr.byteLength};
+    const gl=this.gl,buf=gl.createBuffer(),count=arr.length/8,{mesh,solid}=partitionWater(arr);
+    gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,mesh,gl.STATIC_DRAW);
+    const layout=[[0,3,0],[1,2,6],[2,3,10]];
+    const vao=solid?this.instanceBatch(16,gl.UNSIGNED_SHORT,layout,buf).vao:null;
+    const waterVao=solid<count?this.instanceBatch(16,gl.UNSIGNED_SHORT,layout,buf,solid*16).vao:null;
+    this.dirty=true;return {vao,waterVao,buf,solid,count,byteLength:arr.byteLength};
   }
-  free(m){this.gl.deleteVertexArray(m.vao);this.gl.deleteBuffer(m.buf);}
-  draw(tiles,cam,time,selection,rubble=null){
+  free(m){this.gl.deleteVertexArray(m.vao);this.gl.deleteVertexArray(m.waterVao);this.gl.deleteBuffer(m.buf);}
+  draw(tiles,cam,time,selection,rubble=null,wildlife=null){
     const gl=this.gl,c=gl.canvas,dpr=Math.min(devicePixelRatio,1.6),w=Math.round(c.clientWidth*dpr),h=Math.round(c.clientHeight*dpr);
     if(c.width!==w||c.height!==h){c.width=w;c.height=h;}
-    const {yaw,pitch,eye,runView=0}=cam,cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+    const {yaw,pitch,eye,runView=0,underwater=false}=cam,cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
     const f=[sy*cp,sp,-cy*cp], r=[cy,0,sy],u=[-sy*sp,cp,cy*sp];
     const focal=1/Math.tan((WALK_FOV+RUN_FOV_BOOST*runView)/2),proj=[focal*h/w,focal];
     const use=(prog)=>{
@@ -225,7 +256,13 @@ export class Renderer {
       gl.uniform2fv(prog.u.projection,proj);
     };
     const loc=this.world.u;
-    const paint=(t)=>{gl.bindVertexArray(t.mesh.vao);gl.uniform3f(loc.tile,t.x*TILE/SCALE,t.y*TILE_HEIGHT/SCALE,t.z*TILE/SCALE);gl.drawArraysInstanced(gl.TRIANGLES,0,6,t.mesh.count);};
+    const paint=(t,water=false)=>{
+      const {vao,waterVao,solid,count}=t.mesh;
+      if(!(water?waterVao:vao))return;
+      gl.bindVertexArray(water?waterVao:vao);
+      gl.uniform3f(loc.tile,t.x*TILE/SCALE,t.y*TILE_HEIGHT/SCALE,t.z*TILE/SCALE);
+      gl.drawArraysInstanced(gl.TRIANGLES,0,6,water?count-solid:solid);
+    };
     gl.enable(gl.DEPTH_TEST);gl.enable(gl.CULL_FACE);gl.depthFunc(gl.LEQUAL);
     if(this.dirty||Math.hypot(...eye.map((v,i)=>v-this.shadowPos[i]))>2){
       this.shadowPos=[...eye];use(this.world);
@@ -238,23 +275,43 @@ export class Renderer {
     use(this.sky);gl.bindVertexArray(null);gl.drawArrays(gl.TRIANGLES,0,3);
     use(this.world);gl.uniform3fv(loc.shadowCenter,this.shadowPos);gl.uniform1i(loc.depthOnly,0);gl.uniform1f(loc.time,time);gl.uniform1i(loc.wireframe,this.wireframe);
     gl.uniform1f(loc.viewDistanceScale,this.viewDistanceScale);
-    gl.uniform1i(loc.showLod,this.showLod);
+    gl.uniform1i(loc.showLod,this.showLod);gl.uniform1i(loc.underwater,underwater);
     gl.bindTexture(gl.TEXTURE_2D,this.tex);gl.enable(gl.DEPTH_TEST);
+    const water=[];
     for(const t of tiles.values()){
       if(!t.mesh)continue;
       const dx=t.x*16+8-eye[0],dy=(t.y+.5)*TILE_HEIGHT/SCALE-eye[1],dz=t.z*16+8-eye[2];
       if(dx*f[0]+dy*f[1]+dz*f[2] < -(8*(Math.abs(f[0])+Math.abs(f[2]))+TILE_HEIGHT/(2*SCALE)*Math.abs(sp)))continue;
       if(this.showLod)gl.uniform1i(loc.lodLevel,Math.log2(t.step??1));
       paint(t);
+      if(t.mesh.waterVao)water.push(t);
     }
-    if(rubble?.length){
-      gl.bindVertexArray(this.rubbleVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER,this.rubbleBuffer);
-      gl.bufferData(gl.ARRAY_BUFFER,rubble,gl.STREAM_DRAW);
+    const bodies=(instances,batch,stride)=>{
+      if(!instances?.length)return;
+      gl.bindVertexArray(batch.vao);gl.bindBuffer(gl.ARRAY_BUFFER,batch.buf);
+      gl.bufferData(gl.ARRAY_BUFFER,instances,gl.STREAM_DRAW);
       gl.uniform1i(loc.airborne,1);gl.uniform1i(loc.showLod,0);
       gl.uniform3f(loc.tile,0,0,0);
-      gl.drawArraysInstanced(gl.TRIANGLES,0,36,rubble.length/RUBBLE_STRIDE);
+      gl.drawArraysInstanced(gl.TRIANGLES,0,36,instances.length/stride);
       gl.uniform1i(loc.airborne,0);
+    };
+    bodies(wildlife,this.wildlife,WILDLIFE_STRIDE);
+    bodies(rubble,this.rubble,RUBBLE_STRIDE);
+    if(water.length){
+      // Select just the nearest water interface against the opaque scene.
+      // This also exposes the underside when the player is swimming.
+      gl.disable(gl.CULL_FACE);gl.colorMask(false,false,false,false);
+      gl.uniform1i(loc.waterDepth,1);
+      for(const t of water)paint(t,true);
+      gl.uniform1i(loc.waterDepth,0);gl.colorMask(true,true,true,true);
+      gl.depthFunc(gl.EQUAL);gl.depthMask(false);gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform1i(loc.showLod,this.showLod);
+      for(const t of water){
+        if(this.showLod)gl.uniform1i(loc.lodLevel,Math.log2(t.step??1));
+        paint(t,true);
+      }
+      gl.disable(gl.BLEND);gl.depthMask(true);gl.depthFunc(gl.LEQUAL);gl.enable(gl.CULL_FACE);
     }
     if(selection){
       const p=selection.origin.map(v=>v/8),corners=[];

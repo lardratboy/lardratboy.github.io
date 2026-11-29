@@ -2,12 +2,13 @@ import {address,drawDistances,horizontalRadius} from './grid.js';
 import {createStream,residentTileStats} from './stream.js';
 import {brushChanges} from './brush.js';
 import {Renderer} from './render.js';
-import {inventory,materials,isWater} from './terrain.js';
+import {inventory,materials,isWater,SCALE} from './terrain.js';
 import {move,pick,overlaps,smoothEye} from './movement.js';
 import {$,initHud,selectHud,icon,navHud,statsHud,notice} from './hud.js';
 
 import {openWorld,PatchCache,WorldResetError} from './storage.js';
 import {createDestruction} from './destruction.js';
+import {createWildlife} from './wildlife.js';
 
 async function start(){
   const canvas=$('world'), renderer=new Renderer(canvas);
@@ -30,6 +31,7 @@ async function start(){
     cam.eye=shotEye;viewEye=shotEye;cam.vy=0;cam.grounded=false;
   }});
   const read=(x,y,z)=>destruction.rubbleAt(x,y,z)??stream.read(x,y,z);
+  const wildlife=createWildlife(read);
   const debug=$('debug'), distanceSelect=$('drawDistance');
   const distanceKey='timberfield.drawDistance';
   let distance=horizontalRadius;
@@ -197,11 +199,14 @@ async function start(){
     // Stop active bursts before clearing IndexedDB, so nothing commits after reset.
     if(!resetting)destruction.step(dt);
     viewEye=smoothEye(cam.eye,viewEye,dt,read);
+    wildlife.step(dt,cam.eye);
     runView+=(Number(running)-runView)*(1-Math.exp(-12*dt));
     if(!guide.open&&held&&now>=repeatAt){action(held);repeatAt=now+150;}
     hit=pick(viewEye,direction(),read);
     const selection=hit?{origin:hit.cell.map(v=>Math.floor(v/brush)*brush),size:brush}:null;
-    drawOutline(renderer.draw(tiles,{eye:viewEye,yaw:cam.yaw,pitch:cam.pitch,runView},now/1000,selection,destruction.instances()));
+    const underwater=isWater(read(...viewEye.map(v=>Math.floor(v*SCALE))));
+    drawOutline(renderer.draw(tiles,{eye:viewEye,yaw:cam.yaw,pitch:cam.pitch,runView,underwater},
+      now/1000,selection,destruction.instances(),wildlife.instances(viewEye)));
     if(now>hudAt){
       hudAt=now+110;navHud(cam);
       const oreName=oreNames[(hit?.material??0)>>>29],oreLabel=$('oreTarget');
