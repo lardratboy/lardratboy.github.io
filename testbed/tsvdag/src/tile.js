@@ -2,6 +2,7 @@ import {entrancesInBounds,entranceCut} from './entrances.js';
 import {Builder,child,lookup} from './dag.js';
 import {TILE,TILE_HEIGHT,SEA,column,layers,scenery} from './terrain.js';
 import {structuresInBounds,structureGeometry} from './structures.js';
+import {STRUCTURE_STEP} from './math-sculptures.js';
 // Uniform slabs use terminal references and need no octree construction.
 export function uniformTile(material){
   const roots=TILE_HEIGHT/TILE;
@@ -75,6 +76,13 @@ export function boxFill(g,ref,level,x,y,z,box) {
 }
 export function buildTile(desc,edits=[]) {
   const graph=new Builder(), profiles=new Map(), roots=[];
+  // Insert the aligned half-block cells as one batch per root. Dense sculptures
+  // then share the rebuilt paths instead of creating a new path for each run.
+  const pieces=Array.from({length:TILE_HEIGHT/TILE},()=>[]);
+  for(const [a,y,z,b,,,value] of desc.pieces?.boxes??[]){
+    const layer=pieces[Math.floor(y/TILE)];
+    for(let x=a;x<b;x+=STRUCTURE_STEP)layer.push([x,y,z,value]);
+  }
   function base(l,x,y,z) {
     if(y>=desc.emptyAbove)return 0;
     if(y+(1<<l)<=desc.solidBelow)return -3;
@@ -92,7 +100,8 @@ export function buildTile(desc,edits=[]) {
   for(let y=0;y<TILE_HEIGHT;y+=TILE){
     let ref=base(7,0,y,0);
     for(const box of desc.boxes) ref=boxFill(graph,ref,7,0,y,0,box);
-    for(const box of desc.pieces?.boxes??[])ref=boxFill(graph,ref,7,0,y,0,box);
+    const cells=pieces[y/TILE];
+    if(cells.length)ref=graph.setMany(ref,7,cells,false,Math.log2(STRUCTURE_STEP));
     roots.push(ref);
   }
   for(const [index,m] of edits){

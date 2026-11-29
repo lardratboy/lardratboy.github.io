@@ -1,5 +1,7 @@
-import {materials,inventory,column,hash,SEA} from './terrain.js';
+import {materials,inventory,column,hash,SEA,TILE,SCALE} from './terrain.js';
 import {lodLevels} from './grid.js';
+import {mathLandmarksInBounds} from './structures.js';
+import {MAP_WIDTH,MAP_HEIGHT,LANDMARK_RANGE,landmarkLabels,landmarkPins,closestLandmark} from './landmark-map.js';
 export const $=id=>document.getElementById(id);
 const lodStatsRows=new Map();
 const icons={
@@ -72,6 +74,46 @@ export function statsHud(fps,eye,{count,detailed,nodes,quads,dagBytes,meshBytes,
   }
 }
 let lastMap='',lastPosition='',lastYaw=-999;
+let lastSearch='',mapSites=[],activeLandmark=null;
+
+function drawLandmarkPins(x,z){
+  const pins=landmarkPins(mapSites,x,z).map(pin=>{
+    const [name,color]=landmarkLabels[pin.site.kind];
+    const marker=document.createElement('span');
+    marker.classList.add('map-pin');
+    if(pin.edge)marker.classList.add('edge');
+    if(pin.site===activeLandmark)marker.classList.add('active');
+    marker.setAttribute('role','img');
+    marker.setAttribute('aria-label',pin.direction?`${name}, ${Math.round(pin.distance)} blocks ${pin.direction}`:name);
+    marker.style.left=(50+100*pin.x/MAP_WIDTH)+'%';
+    marker.style.top=(50+100*pin.z/MAP_HEIGHT)+'%';
+    marker.style.setProperty('--pin-color',color);
+    if(pin.edge)marker.style.setProperty('--bearing',pin.heading+'deg');
+    return marker;
+  });
+  $('mapLandmarks').replaceChildren(...pins);
+}
+
+function updateLandmarkName(eye,x,z){
+  // Reuse the candidate list until the player crosses a tile boundary.
+  const width=TILE/SCALE,tx=Math.floor(x/width)*width,tz=Math.floor(z/width)*width;
+  const key=tx+','+tz;
+  if(key!==lastSearch){
+    const range=LANDMARK_RANGE;
+    mapSites=mathLandmarksInBounds(tx-range,tz-range,tx+width+range,tz+width+range);
+    lastSearch=key;
+  }
+  const nearest=closestLandmark(mapSites,eye);
+  if(nearest===activeLandmark)return false;
+  activeLandmark=nearest;
+  const label=$('landmarkName');
+  if(nearest){
+    const [name,color]=landmarkLabels[nearest.kind];
+    label.style.setProperty('--pin-color',color);label.textContent=name;
+  }else label.textContent='';
+  return true;
+}
+
 export function navHud(cam){
   const x=Math.floor(cam.eye[0]),z=Math.floor(cam.eye[2]),degrees=(cam.yaw*180/Math.PI+3600)%360;
   if(Math.abs(lastYaw-degrees)>.45){
@@ -84,15 +126,17 @@ export function navHud(cam){
   }
   const position='X '+x+'  Y '+Math.floor(cam.eye[1])+'  Z '+z;
   if(position!==lastPosition){$('coords').textContent=position;lastPosition=position;}
-  const k=x+','+z;if(k===lastMap)return;lastMap=k;
-  const c=$('map'),ctx=c.getContext('2d'),img=ctx.createImageData(60,48);
-  for(let j=0;j<48;j++)for(let i=0;i<60;i++){
-    const px=x+i-30,pz=z+j-24,{h,cap}=column(px,pz),n=hash(px,pz,4);
+  const k=x+','+z,nameChanged=updateLandmarkName(cam.eye,x,z);
+  if(k!==lastMap||nameChanged)drawLandmarkPins(x,z);
+  if(k===lastMap)return;lastMap=k;
+  const c=$('map'),ctx=c.getContext('2d'),img=ctx.createImageData(MAP_WIDTH,MAP_HEIGHT);
+  for(let j=0;j<MAP_HEIGHT;j++)for(let i=0;i<MAP_WIDTH;i++){
+    const px=x+i-MAP_WIDTH/2,pz=z+j-MAP_HEIGHT/2,{h,cap}=column(px,pz),n=hash(px,pz,4);
     let col=h<SEA?[103,166,164]:cap===6?[205,192,150]:cap===3?[146,151,133]:[137,162,110];
     const d=(h%16===0?-7:0)+(n-.5)*12+Math.max(-12,Math.min(12,h-column(px-1,pz-1).h))*1.8;
-    const at=(i+j*60)*4;for(let a=0;a<3;a++)img.data[at+a]=col[a]+d;img.data[at+3]=255;
+    const at=(i+j*MAP_WIDTH)*4;for(let a=0;a<3;a++)img.data[at+a]=col[a]+d;img.data[at+3]=255;
   }
-  c.width=60;c.height=48;ctx.putImageData(img,0,0);
+  c.width=MAP_WIDTH;c.height=MAP_HEIGHT;ctx.putImageData(img,0,0);
 }
 let timer;
 export function notice(msg){$('notice').textContent=msg;$('notice').classList.add('show');clearTimeout(timer);timer=setTimeout(()=>$('notice').classList.remove('show'),1900);}

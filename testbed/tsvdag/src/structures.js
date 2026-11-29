@@ -1,11 +1,14 @@
 import {TILE,TILE_HEIGHT,SCALE,SEA,column,hash,tinted} from './terrain.js';
 import {entrancesInBounds,entranceCut} from './entrances.js';
-import {mathSculptures,sculptureValue,STRUCTURE_STEP as STEP} from './math-sculptures.js';
+import {mathSculptures,makeMathLandmark,scatteredKinds,sculptureValue,STRUCTURE_STEP as STEP} from './math-sculptures.js';
 
 const DISTRICT=48, REACH=3;
+const LANDMARK_REGION=96, LANDMARK_MARGIN=18;
 const palettes=[[0xbc854e,0xe3b576,0x9d633c],[0x569396,0x87bcb4,0x3f707d],
   [0x9182ad,0xc6adcf,0x6d638a]];
 const sites=new Map();
+const landmarkSites=new Map();
+const overlaps=(site,minX,minZ,maxX,maxZ)=>site.minX<maxX&&site.maxX>minX&&site.minZ<maxZ&&site.maxZ>minZ;
 
 function makeSite(x,z,kind,palette,turned=false){
   const width=kind==='arch'&&turned?1:REACH;
@@ -45,13 +48,64 @@ function district(rx,rz){
   return valid;
 }
 
-export function structuresInBounds(minX,minZ,maxX,maxZ){
-  const overlaps=site=>site.minX<maxX&&site.maxX>minX&&site.minZ<maxZ&&site.maxZ>minZ;
-  const result=mathSculptures.filter(overlaps);
+function smallerStructures(minX,minZ,maxX,maxZ){
+  const result=[];
   for(let rz=Math.floor(minZ/DISTRICT);rz<=Math.floor(maxZ/DISTRICT);rz++)
     for(let rx=Math.floor(minX/DISTRICT);rx<=Math.floor(maxX/DISTRICT);rx++)
-      for(const site of district(rx,rz))if(overlaps(site))result.push(site);
+      for(const site of district(rx,rz))if(overlaps(site,minX,minZ,maxX,maxZ))result.push(site);
   return result;
+}
+
+function landmarkRegion(rx,rz){
+  const key=rx+','+rz;
+  if(landmarkSites.has(key))return landmarkSites.get(key);
+  const kind=scatteredKinds[Math.floor(hash(rx,rz,521)*scatteredKinds.length)];
+  const rotation=Math.floor(hash(rx,rz,522)*4),range=LANDMARK_REGION-2*LANDMARK_MARGIN;
+  let best=null,bestScore=-Infinity;
+  for(let i=0;i<14;i++){
+    const x=rx*LANDMARK_REGION+LANDMARK_MARGIN+Math.floor(hash(rx,rz,524+i*2)*range);
+    const z=rz*LANDMARK_REGION+LANDMARK_MARGIN+Math.floor(hash(rx,rz,525+i*2)*range);
+    if((x-14)**2+(z-21)**2<84**2)continue;
+    const small=hash(rx,rz,558+i)<.23;
+    let site=makeMathLandmark(kind,x,z,small,rotation);
+    if(site.top>TILE_HEIGHT&&!small)site=makeMathLandmark(kind,x,z,true,rotation);
+    if(site.top>TILE_HEIGHT)continue;
+    const {minX,minZ,maxX,maxZ,bottom,top}=site;
+    if(mathSculptures.some(s=>overlaps(s,minX-12,minZ-12,maxX+12,maxZ+12)))continue;
+
+    // Favor dry hilltops and shoulders with enough clearance to show the form.
+    const center=column(x,z).h;
+    let low=center,high=center;
+    for(const sampleZ of [minZ+2,z,maxZ-3])for(const sampleX of [minX+2,x,maxX-3]){
+      const {h}=column(sampleX,sampleZ);
+      low=Math.min(low,h);high=Math.max(high,h);
+    }
+    if(low<Math.max(SEA+2,bottom-STEP)||high>bottom+(top-bottom)*.58)continue;
+    const score=(center-low)*.11-(high-center)*.14+hash(rx,rz,575+i)*1.6;
+    if(score<=bestScore)continue;
+    if(smallerStructures(minX-4,minZ-4,maxX+4,maxZ+4).length||entrancesInBounds(minX-2,minZ-2,maxX+2,maxZ+2).length)continue;
+    best=site;bestScore=score;
+  }
+  landmarkSites.set(key,best);
+  if(landmarkSites.size>96)landmarkSites.delete(landmarkSites.keys().next().value);
+  return best;
+}
+
+export function mathLandmarksInBounds(minX,minZ,maxX,maxZ){
+  const intersects=site=>overlaps(site,minX,minZ,maxX,maxZ);
+  const result=mathSculptures.filter(intersects);
+  // A landmark fits inside its region. Overlapping tile queries therefore
+  // always find the same owner, independent of streaming or worker order.
+  for(let rz=Math.floor(minZ/LANDMARK_REGION);rz<=Math.floor(maxZ/LANDMARK_REGION);rz++)
+    for(let rx=Math.floor(minX/LANDMARK_REGION);rx<=Math.floor(maxX/LANDMARK_REGION);rx++){
+      const site=landmarkRegion(rx,rz);
+      if(site&&intersects(site))result.push(site);
+    }
+  return result;
+}
+
+export function structuresInBounds(minX,minZ,maxX,maxZ){
+  return mathLandmarksInBounds(minX,minZ,maxX,maxZ).concat(smallerStructures(minX,minZ,maxX,maxZ));
 }
 
 function materialAt(site,x,y,z,ground){

@@ -56,18 +56,18 @@ export class Builder {
     }
     return base;
   }
-  set(ref, level, x, y, z, value) {
-    if (ref === value || !level) return value;
+  set(ref, level, x, y, z, value, stopLevel=0) {
+    if (ref === value || level===stopLevel) return value;
     const bit = 1 << (level - 1);
     const index = +(!!(x & bit)) | +(!!(y & bit)) << 1 | +(!!(z & bit)) << 2;
     const children = Array.from({length: 8}, (_, i) => child(this, ref, i));
-    children[index] = this.set(children[index], level - 1, x, y, z, value);
+    children[index] = this.set(children[index], level - 1, x, y, z, value, stopLevel);
     return this.intern(level, children);
   }
-  setMany(ref,level,edits,occupancy){
-    if(edits.length===1||level===0){
+  setMany(ref,level,edits,occupancy,stopLevel=0){
+    if(edits.length===1||level===stopLevel){
       const [x,y,z,m]=edits.at(-1);
-      return this.set(ref,level,x,y,z,occupancy?-Number(Boolean(m)):-m);
+      return this.set(ref,level,x,y,z,occupancy?-Number(Boolean(m)):-m,stopLevel);
     }
     const bit=1<<(level-1),children=Array(8);
     const buckets=Array.from({length:8},()=>[]);
@@ -78,7 +78,7 @@ export class Builder {
     }
     for(let i=0;i<8;i++){
       const previous=child(this,ref,i);
-      children[i]=buckets[i].length?this.setMany(previous,level-1,buckets[i],occupancy):previous;
+      children[i]=buckets[i].length?this.setMany(previous,level-1,buckets[i],occupancy,stopLevel):previous;
     }
     return this.intern(level,children);
   }
