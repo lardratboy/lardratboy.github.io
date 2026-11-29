@@ -1,4 +1,8 @@
 import {boundaryMask} from './grid.js';
+const generationKey='reset-generation';
+
+export class WorldResetError extends Error {}
+
 // One transaction covers every tile touched by a brush stroke. Saving reads and
 // updates only those tile records, including when two tabs edit disjoint voxels.
 export async function openWorld(){
@@ -8,19 +12,43 @@ export async function openWorld(){
     r.onerror=()=>reject(r.error);r.onsuccess=()=>resolve(r.result);
   });
   const keys=new Set();
+  let generation=0;
   await new Promise((resolve,reject)=>{
-    const tx=db.transaction('tiles'),r=tx.objectStore('tiles').openKeyCursor();
-    r.onsuccess=()=>{const c=r.result;if(c){keys.add(c.key);c.continue();}};
+    const tx=db.transaction('tiles'),store=tx.objectStore('tiles');
+    const version=store.get(generationKey),r=store.openKeyCursor();
+    version.onsuccess=()=>{generation=version.result??0;};
+    r.onsuccess=()=>{
+      const c=r.result;
+      if(!c)return;
+      if(c.key!==generationKey)keys.add(c.key);
+      c.continue();
+    };
     tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
   });
+  // Check inside the write transaction so a tab opened before a reset cannot
+  // restore an old patch or commit debris from the previous landscape.
+  function write(update){
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('tiles','readwrite'),store=tx.objectStore('tiles');
+      tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+      const version=store.get(generationKey);
+      version.onsuccess=()=>{
+        if((version.result??0)!==generation){
+          reject(new WorldResetError('The world was reset in another tab. Reload to continue.'));
+          tx.abort();
+          return;
+        }
+        update(store);
+      };
+    });
+  }
   return {keys,load(key){
     return new Promise((resolve,reject)=>{
       const request=db.transaction('tiles').objectStore('tiles').get(key);
       request.onsuccess=()=>resolve(new Map(request.result??[]));request.onerror=()=>reject(request.error);
     });
   },save(batch){
-    return new Promise((resolve,reject)=>{
-      const tx=db.transaction('tiles','readwrite'),store=tx.objectStore('tiles');
+    return write(store=>{
       for(const [key,changes] of batch){
         const r=store.get(key);
         r.onsuccess=()=>{
@@ -31,7 +59,11 @@ export async function openWorld(){
           if(patch.size)store.put([...patch],key);else store.delete(key);
         };
       }
-      tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+    });
+  },reset(){
+    return write(store=>{
+      store.clear();
+      store.put(generation+1,generationKey);
     });
   }};
 }

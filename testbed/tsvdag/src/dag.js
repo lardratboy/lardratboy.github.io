@@ -64,6 +64,24 @@ export class Builder {
     children[index] = this.set(children[index], level - 1, x, y, z, value);
     return this.intern(level, children);
   }
+  setMany(ref,level,edits,occupancy){
+    if(edits.length===1||level===0){
+      const [x,y,z,m]=edits.at(-1);
+      return this.set(ref,level,x,y,z,occupancy?-Number(Boolean(m)):-m);
+    }
+    const bit=1<<(level-1),children=Array(8);
+    const buckets=Array.from({length:8},()=>[]);
+    for(const edit of edits){
+      const [x,y,z]=edit;
+      const i=Number(Boolean(x&bit))|Number(Boolean(y&bit))<<1|Number(Boolean(z&bit))<<2;
+      buckets[i].push(edit);
+    }
+    for(let i=0;i<8;i++){
+      const previous=child(this,ref,i);
+      children[i]=buckets[i].length?this.setMany(previous,level-1,buckets[i],occupancy):previous;
+    }
+    return this.intern(level,children);
+  }
   pack() { return {nodes: Int32Array.from(this.nodes), normal: Uint8Array.from(this.normal)}; }
 }
 export function lookup(graph, ref, level, x, y, z) {

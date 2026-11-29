@@ -40,7 +40,7 @@ export function layers(c) {
   terrainProfiles.set(key,strata);return strata;
 }
 // All objects are axis-aligned boxes in integer voxel coordinates, shared by both detail levels.
-export function scenery(tx,tz,columns,clearTree,step=1) {
+export function scenery(tx,tz,columns,clearTree,step=1,clearGround) {
   const boxes=[], x0=tx*TILE,z0=tz*TILE;
   const box=(x,y,z,w,h,d,m)=>{
     const a=Math.max(0,x-x0), b=Math.max(0,z-z0);
@@ -97,6 +97,7 @@ export function scenery(tx,tz,columns,clearTree,step=1) {
   for(let z=0;z<16;z++) for(let x=0;x<16;x++){
     if(step>1&&x>0&&x<15&&z>0&&z<15)continue;
     const bx=tx*16+x,bz=tz*16+z, c=columns?columns[(z+1)*18+x+1]:column(bx,bz), a=hash(bx,bz,30);
+    if(clearGround?.(bx,bz))continue;
     if(c.cut && c.cut.roof>=c.h)continue;
     if((c.cap===6||c.cap===1)&&a>.988){
       const px=bx*8+3,pz=bz*8+3;

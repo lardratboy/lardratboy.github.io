@@ -6,7 +6,8 @@ import {inventory,materials,isWater} from './terrain.js';
 import {move,pick,overlaps,smoothEye} from './movement.js';
 import {$,initHud,selectHud,icon,navHud,statsHud,notice} from './hud.js';
 
-import {openWorld,PatchCache} from './storage.js';
+import {openWorld,PatchCache,WorldResetError} from './storage.js';
+import {createDestruction} from './destruction.js';
 
 async function start(){
   const canvas=$('world'), renderer=new Renderer(canvas);
@@ -20,8 +21,15 @@ async function start(){
   try{store=await openWorld();}catch{notice('Storage unavailable · edits will last this session');}
   const edits=new PatchCache(store);
   const oreNames=['','Copper ore','Iron ore','Gold ore'];
-  const {tiles,read,recenter,persist,setDrawDistance}=createStream(cam,renderer,workers,edits,fail,
-    ()=>notice('Storage full or unavailable · edits are in memory'));
+  const stream=createStream(cam,renderer,workers,edits,fail,error=>notice(error instanceof WorldResetError
+    ?error.message:'Storage full or unavailable · edits are in memory'));
+  const {tiles,recenter,persist,setDrawDistance}=stream;
+  function remember(changes){undo.push(changes);if(undo.length>100)undo.shift();redo.length=0;}
+  let shotEye=cam.eye;
+  const destruction=createDestruction(stream,edits,(x,y,z)=>!overlaps(cam.eye,[x,y,z]),remember,notice,{onRollback(){
+    cam.eye=shotEye;viewEye=shotEye;cam.vy=0;cam.grounded=false;
+  }});
+  const read=(x,y,z)=>destruction.rubbleAt(x,y,z)??stream.read(x,y,z);
   const debug=$('debug'), distanceSelect=$('drawDistance');
   const distanceKey='timberfield.drawDistance';
   let distance=horizontalRadius;
@@ -47,13 +55,24 @@ async function start(){
   initHud(select);select(0);
   $('tint').oninput=e=>{const hex=e.target.value;tint=parseInt(hex.slice(1),16);e.target.parentElement.style.setProperty('--tint',hex);};
   function action(kind){
+    if(destruction.active){notice('Rubble is still settling');return;}
     const target=pick(viewEye,direction(),read);if(!target)return;
     const material=inventory[selected],rgb=tint??parseInt(materials[material][1].slice(1),16);
     const changes=brushChanges(kind,target,brush,material,tint,rgb,cam.eye,read,edits);
     if(!changes.length)return;
-    persist(changes);undo.push(changes);if(undo.length>100)undo.shift();redo.length=0;
+    persist(changes);remember(changes);
+  }
+  function shatter(){
+    if(destruction.active){notice('Rubble is still settling');return;}
+    const target=pick(viewEye,direction(),read);
+    if(target&&!isWater(target.material)){
+      if(destruction.start(target))shotEye=cam.eye;
+    }
+    else notice('Aim at a solid voxel');
   }
   function history(back){
+    if(resetting)return;
+    if(destruction.active){notice('Rubble is still settling');return;}
     const from=back?undo:redo,to=back?redo:undo,changes=from.at(-1);
     if(!changes){notice(back?'Nothing to undo':'Nothing to redo');return;}
     const missing=new Set();
@@ -63,7 +82,7 @@ async function start(){
     }
     if(missing.size){
       Promise.all([...missing].map(k=>edits.load(k))).then(()=>{
-        if(from.at(-1)===changes)history(back);
+        if(from.at(-1)===changes&&!destruction.active)history(back);
       }).catch(()=>notice('Saved edits could not be loaded'));
       return;
     }
@@ -84,7 +103,30 @@ async function start(){
   function help(){if(guide.open){guide.close();return;}document.exitPointerLock?.();keys.clear();held=null;guide.showModal();}
   $('mode').onclick=toggleMode;$('brush').onclick=cycleBrush;$('help').onclick=help;$('closeHelp').onclick=help;$('resume').onclick=help;
   guide.addEventListener('close',()=>canvas.focus());
+  const resetDialog=$('resetWorld'),resetButton=$('confirmReset'),cancelReset=$('cancelReset'),resetError=$('resetError');
+  let resetting=false;
+  if(!store)$('resetCopy').textContent='Discard this session’s edits and return to spawn. Saved edits are currently inaccessible.';
+  $('openReset').onclick=()=>{
+    keys.clear();held=null;drag=null;resetError.hidden=true;
+    resetDialog.showModal();
+  };
+  cancelReset.onclick=()=>resetDialog.close();
+  resetDialog.addEventListener('cancel',e=>{if(resetting)e.preventDefault();});
+  resetButton.onclick=async()=>{
+    if(resetting)return;
+    resetting=true;resetButton.disabled=true;cancelReset.disabled=true;
+    resetButton.textContent='Resetting…';resetError.hidden=true;
+    try{
+      await store?.reset();
+      location.reload();
+    }catch(error){
+      resetError.textContent=error instanceof WorldResetError?error.message:'Could not clear saved edits. Try again.';
+      resetError.hidden=false;resetting=false;resetButton.disabled=false;cancelReset.disabled=false;
+      resetButton.textContent='Reset world';cancelReset.focus();
+    }
+  };
   window.addEventListener('keydown',e=>{
+    if(resetDialog.open)return;
     if(guide.open){if(e.code==='KeyK'){e.preventDefault();guide.close();}return;}
     if(e.metaKey||e.ctrlKey||e.altKey)return;
     if(e.code==='F3'){
@@ -104,6 +146,7 @@ async function start(){
     if(/^Digit[1-8]$/.test(e.code))select(Number(e.key)-1);
     switch(e.code){case 'KeyF':toggleMode();break;case 'KeyB':cycleBrush();break;case 'KeyK':help();break;
       case 'KeyP':action('paint');break;case 'KeyZ':history(true);break;case 'KeyY':history(false);break;
+      case 'KeyG':shatter();break;
       case 'KeyV':renderer.wireframe=!renderer.wireframe;notice(renderer.wireframe?'Wireframe on':'Wireframe off');break;
       case 'KeyL':renderer.showLod=!renderer.showLod;notice(renderer.showLod?'LOD colors on · F3 for legend':'LOD colors off');break;}
   });
@@ -133,6 +176,7 @@ async function start(){
     b.onpointerup=b.onpointercancel=()=>keys.delete(b.dataset.move);
   });
   $('touchMine').onclick=()=>action('remove');$('touchPlace').onclick=()=>action('place');
+  $('touchBurst').onclick=shatter;
   const outline=$('outline'),ctx=outline.getContext('2d');
   function drawOutline(points){
     if(outline.width!==innerWidth||outline.height!==innerHeight){outline.width=innerWidth;outline.height=innerHeight;}
@@ -150,12 +194,14 @@ async function start(){
       if(keys.size||!cam.fly)running=move(cam,keys,dt,read);
     }
     recenter();
+    // Stop active bursts before clearing IndexedDB, so nothing commits after reset.
+    if(!resetting)destruction.step(dt);
     viewEye=smoothEye(cam.eye,viewEye,dt,read);
     runView+=(Number(running)-runView)*(1-Math.exp(-12*dt));
     if(!guide.open&&held&&now>=repeatAt){action(held);repeatAt=now+150;}
     hit=pick(viewEye,direction(),read);
     const selection=hit?{origin:hit.cell.map(v=>Math.floor(v/brush)*brush),size:brush}:null;
-    drawOutline(renderer.draw(tiles,{eye:viewEye,yaw:cam.yaw,pitch:cam.pitch,runView},now/1000,selection));
+    drawOutline(renderer.draw(tiles,{eye:viewEye,yaw:cam.yaw,pitch:cam.pitch,runView},now/1000,selection,destruction.instances()));
     if(now>hudAt){
       hudAt=now+110;navHud(cam);
       const oreName=oreNames[(hit?.material??0)>>>29],oreLabel=$('oreTarget');

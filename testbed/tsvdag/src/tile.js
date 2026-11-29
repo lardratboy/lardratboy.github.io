@@ -1,6 +1,7 @@
 import {entrancesInBounds,entranceCut} from './entrances.js';
 import {Builder,child,lookup} from './dag.js';
 import {TILE,TILE_HEIGHT,SEA,column,layers,scenery} from './terrain.js';
+import {structuresInBounds,structureGeometry} from './structures.js';
 // Uniform slabs use terminal references and need no octree construction.
 export function uniformTile(material){
   const roots=TILE_HEIGHT/TILE;
@@ -13,6 +14,9 @@ export function describe(tx,tz,step=1) {
   const cols=[],bx=tx*16,bz=tz*16;
   let solidBelow=Infinity,emptyAbove=SEA;
   const routes=entrancesInBounds(bx-6,bz-6,bx+21,bz+21);
+  const structures=structuresInBounds(bx-6,bz-6,bx+22,bz+22);
+  const nearStructure=(x,z,padding=0)=>structures.some(site=>
+    x>=site.minX-padding&&x<site.maxX+padding&&z>=site.minZ-padding&&z<site.maxZ+padding);
   for(let z=-1;z<=16;z++) for(let x=-1;x<=16;x++){
     const c=column(bx+x,bz+z);
     const cut=routes.length && entranceCut(routes,bx+x,bz+z);
@@ -29,6 +33,7 @@ export function describe(tx,tz,step=1) {
     emptyAbove=Math.max(emptyAbove,c.h);cols.push(c);
   }
   function clearTree(x,z){
+    if(nearStructure(x,z,2))return true;
     for(const [dx,dz] of [[0,0],[-2,0],[2,0],[0,-2],[0,2]]){
       const cut=entranceCut(routes,x+dx,z+dz);
       if(cut){
@@ -38,13 +43,16 @@ export function describe(tx,tz,step=1) {
     }
     return false;
   }
-  if(step>1)coarsenColumns(cols,step);
-  const boxes=scenery(tx,tz,cols,routes.length?clearTree:null,step);
-  return {cols,solidBelow,emptyAbove,boxes,step};
+  if(step>1)coarsenColumns(cols,step,structures.length?(x,z)=>nearStructure(bx+x,bz+z,1):null);
+  const boxes=scenery(tx,tz,cols,routes.length||structures.length?clearTree:null,step,
+    structures.length?nearStructure:null);
+  const local=structures.filter(site=>site.minX<bx+16&&site.maxX>bx&&site.minZ<bz+16&&site.maxZ>bz);
+  const pieces=local.length?structureGeometry(tx,tz,local,(x,z)=>at(cols,x,z).h):null;
+  return {cols,solidBelow,emptyAbove,boxes,pieces,step};
 }
 function at(cols,x,z){return cols[(z+1)*18+x+1];}
 
-function coarsenColumns(cols,step){
+function coarsenColumns(cols,step,preserve){
   // The two-block rim and outer halo stay exact at every level. A step
   // anywhere inside the rim is closed by the usual column side faces.
   for(let z=2;z<14;z+=step)for(let x=2;x<14;x+=step){
@@ -52,7 +60,7 @@ function coarsenColumns(cols,step){
     let keepDetail=false;
     for(let dz=0;dz<step;dz++)for(let dx=0;dx<step;dx++){
       const c=at(cols,x+dx,z+dz);
-      if(c.cut||(c.h<SEA)!==(center.h<SEA))keepDetail=true;
+      if(c.cut||(c.h<SEA)!==(center.h<SEA)||preserve?.(x+dx,z+dz))keepDetail=true;
     }
     if(keepDetail)continue;
     for(let dz=0;dz<step;dz++)for(let dx=0;dx<step;dx++)cols[(z+dz+1)*18+x+dx+1]=center;
@@ -84,6 +92,7 @@ export function buildTile(desc,edits=[]) {
   for(let y=0;y<TILE_HEIGHT;y+=TILE){
     let ref=base(7,0,y,0);
     for(const box of desc.boxes) ref=boxFill(graph,ref,7,0,y,0,box);
+    for(const box of desc.pieces?.boxes??[])ref=boxFill(graph,ref,7,0,y,0,box);
     roots.push(ref);
   }
   for(const [index,m] of edits){
@@ -193,7 +202,8 @@ export function landscapeMesh(desc){
       }
     }
   }
-  return packQuads(desc.step>1?mergeFaces(quads):quads);
+  const terrain=desc.step>1?mergeFaces(quads):quads;
+  return packQuads(desc.pieces?terrain.concat(mergeFaces(desc.pieces.quads)):terrain);
 }
 export function detailedMesh(tile,neighbors) {
   const quads=[];
@@ -270,10 +280,14 @@ export class TileEditor {
     this.graph=g;this.limit=Math.max(g.nodes.length*2,4096);
   }
   apply(changes){
+    const byRoot=this.color.map(()=>[]);
     for(const [index,value] of changes){
       const x=index%TILE,z=Math.floor(index/TILE)%TILE,y=Math.floor(index/(TILE*TILE)),k=y>>7;
-      this.color[k]=this.graph.set(this.color[k],7,x,y,z,-value);
-      this.geometry[k]=this.graph.set(this.geometry[k],7,x,y,z,value?-1:0);
+      byRoot[k].push([x,y,z,value]);
+    }
+    for(const [k,edits] of byRoot.entries())if(edits.length){
+      this.color[k]=this.graph.setMany(this.color[k],7,edits,false);
+      this.geometry[k]=this.graph.setMany(this.geometry[k],7,edits,true);
     }
     if(this.graph.nodes.length>this.limit)this.rebuild({...this.graph,color:this.color,geometry:this.geometry});
     return {...this.graph.pack(),color:[...this.color],geometry:[...this.geometry]};

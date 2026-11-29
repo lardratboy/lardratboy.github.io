@@ -1,5 +1,6 @@
 import {materials,TILE_HEIGHT,SCALE,TILE} from './terrain.js';
 import {lodLevels} from './grid.js';
+import {RUBBLE_STRIDE} from './destruction.js';
 const WALK_FOV=2*Math.atan(1/1.52), RUN_FOV_BOOST=3*Math.PI/180;
 const vertex=`#version 300 es
 precision highp float;
@@ -7,14 +8,17 @@ precision highp int;
 layout(location=0) in vec3 origin;
 layout(location=1) in vec2 extent;
 layout(location=2) in vec3 attr;
+layout(location=3) in vec4 orientation;
 uniform vec3 tile;
 uniform vec3 eye, forward, right, up, shadowCenter;
 uniform vec2 projection;
 uniform float viewDistanceScale;
 uniform bool depthOnly;
+uniform bool airborne;
 out vec3 pos;
 out vec3 barycentric;
 flat out int material;
+flat out int spark;
 flat out highp uint field;
 flat out vec3 normal;
 const vec3 light=vec3(-.55,.78,-.30);
@@ -22,15 +26,27 @@ vec3 sunCoord(vec3 p){
  vec3 dir=normalize(light), horizontal=normalize(cross(vec3(0,1,0),dir)), vertical=cross(dir,horizontal);
  vec3 d=p-shadowCenter;return vec3(dot(d,horizontal)/47.,dot(d,vertical)/47.,-dot(d,dir)/70.);
 }
+vec3 rotateVoxel(vec3 v){
+ vec3 t=2.*cross(orientation.xyz,v);
+ return v+orientation.w*t+cross(orientation.xyz,t);
+}
 void main(){
  int corner=gl_VertexID%3;
  barycentric=vec3(corner==0,corner==1,corner==2);
- int f=int(attr.x), axis=f/2;field=uint(attr.y)|(uint(attr.z)<<16u);material=int(field&15u);
- vec2 uv=vec2((gl_VertexID==1||gl_VertexID==2||gl_VertexID==4)?1.:0.,(gl_VertexID==2||gl_VertexID==4||gl_VertexID==5)?1.:0.)*extent;
+ int vertex=gl_VertexID%6, f=airborne?gl_VertexID/6:int(attr.x), axis=f/2;
+ field=uint(attr.y)|(uint(attr.z)<<16u);material=int(field&15u);
+ spark=airborne&&attr.x>0.?1:0;
+ vec2 size=airborne?vec2(1):extent;
+ vec2 uv=vec2((vertex==1||vertex==2||vertex==4)?1.:0.,(vertex==2||vertex==4||vertex==5)?1.:0.)*size;
  // Orient triangles toward the solid cell's exterior on all six faces.
- if((f%2==0)!=(axis==1))uv.x=extent.x-uv.x;
+ if((f%2==0)!=(axis==1))uv.x=size.x-uv.x;
  vec3 offset=axis==0?vec3(0,uv):axis==1?vec3(uv.x,0,uv.y):vec3(uv,0);
  normal=(axis==0?vec3(1,0,0):axis==1?vec3(0,1,0):vec3(0,0,1))*(f%2==0?-1.:1.);
+ if(airborne){
+   if(f%2==1)offset+=normal;
+   offset=rotateVoxel((offset-.5)*(spark==1?attr.x:1.));
+   normal=rotateVoxel(normal);
+ }
  pos=(origin+offset)/8.+tile;
  if(depthOnly){gl_Position=vec4(sunCoord(pos),1);return;}
  vec3 d=pos-eye;float z=dot(d,forward);
@@ -48,6 +64,7 @@ uniform bool showLod;
 uniform int lodLevel;
 uniform vec3 lodPalette[${lodLevels.length}];
 flat in int material;
+flat in int spark;
 flat in highp uint field;
 flat in vec3 normal;
 uniform vec3 palette[16],eye,shadowCenter;
@@ -68,6 +85,10 @@ float shadow(){
 }
 void main(){
  if(depthOnly){color=vec4(1);return;}
+ if(spark==1){
+   color=vec4(vec3((field>>20u)&255u,(field>>12u)&255u,(field>>4u)&255u)/255.,1.);
+   return;
+ }
  if(wireframe){
    vec3 distancePx=barycentric/max(fwidth(barycentric),vec3(.00001));
    float edge=1.-smoothstep(.25,1.3,min(distancePx.x,min(distancePx.y,distancePx.z)));
@@ -174,6 +195,14 @@ export class Renderer {
     if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Shadow buffer unavailable');
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     this.wireframe=false;this.showLod=false;this.viewDistanceScale=1;this.shadowPos=[1e6,0,0];this.dirty=true;
+    this.rubbleVao=gl.createVertexArray();this.rubbleBuffer=gl.createBuffer();
+    gl.bindVertexArray(this.rubbleVao);gl.bindBuffer(gl.ARRAY_BUFFER,this.rubbleBuffer);
+    for(const [location,size,offset] of [[0,3,0],[2,3,12],[3,4,24]]){
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location,size,gl.FLOAT,false,RUBBLE_STRIDE*4,offset);
+      gl.vertexAttribDivisor(location,1);
+    }
+    gl.bindVertexArray(null);
   }
   upload(arr){
     const gl=this.gl, vao=gl.createVertexArray(),buf=gl.createBuffer();
@@ -184,7 +213,7 @@ export class Renderer {
     gl.bindVertexArray(null);this.dirty=true;return {vao,buf,count:arr.length/8,byteLength:arr.byteLength};
   }
   free(m){this.gl.deleteVertexArray(m.vao);this.gl.deleteBuffer(m.buf);}
-  draw(tiles,cam,time,selection){
+  draw(tiles,cam,time,selection,rubble=null){
     const gl=this.gl,c=gl.canvas,dpr=Math.min(devicePixelRatio,1.6),w=Math.round(c.clientWidth*dpr),h=Math.round(c.clientHeight*dpr);
     if(c.width!==w||c.height!==h){c.width=w;c.height=h;}
     const {yaw,pitch,eye,runView=0}=cam,cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
@@ -217,6 +246,15 @@ export class Renderer {
       if(dx*f[0]+dy*f[1]+dz*f[2] < -(8*(Math.abs(f[0])+Math.abs(f[2]))+TILE_HEIGHT/(2*SCALE)*Math.abs(sp)))continue;
       if(this.showLod)gl.uniform1i(loc.lodLevel,Math.log2(t.step??1));
       paint(t);
+    }
+    if(rubble?.length){
+      gl.bindVertexArray(this.rubbleVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER,this.rubbleBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER,rubble,gl.STREAM_DRAW);
+      gl.uniform1i(loc.airborne,1);gl.uniform1i(loc.showLod,0);
+      gl.uniform3f(loc.tile,0,0,0);
+      gl.drawArraysInstanced(gl.TRIANGLES,0,36,rubble.length/RUBBLE_STRIDE);
+      gl.uniform1i(loc.airborne,0);
     }
     if(selection){
       const p=selection.origin.map(v=>v/8),corners=[];

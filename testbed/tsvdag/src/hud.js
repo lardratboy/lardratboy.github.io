@@ -36,7 +36,7 @@ export function initHud(onSelect){
     btn.className='slot';btn.title=(i+1)+' · '+materials[m][0];btn.setAttribute('aria-label',materials[m][0]);
     label.textContent=i+1;cube(c,m);btn.append(label,c);btn.onclick=()=>onSelect(i);$('hotbar').append(btn);
   });
-  const controls=[['Look around','Click world','Mouse'],['Move','W','A','S','D'],['Jump / fly up','Space'],['Hold to run / fly down','Shift'],['Toggle walking / flight','F'],['Remove / place','Left / right click'],['Paint surface','P'],['Material / brush size','1–8','B'],['Undo / redo','Z','Y'],['Toggle scene wireframe','V'],['Color tiles by LOD','L'],['Stats and draw distance','F3'],['Release mouse','Esc']];
+  const controls=[['Look around','Click world','Mouse'],['Move','W','A','S','D'],['Jump / fly up','Space'],['Hold to run / fly down','Shift'],['Toggle walking / flight','F'],['Remove / place','Left / right click'],['Shatter aimed voxels','G'],['Paint surface','P'],['Material / brush size','1–8','B'],['Undo / redo','Z','Y'],['Toggle scene wireframe','V'],['Color tiles by LOD','L'],['Stats and draw distance','F3'],['Release mouse','Esc']];
   for(const [label,...keys] of controls){
     const r=document.createElement('div');r.className='guide-row';r.innerHTML='<span>'+label+'</span><div>'+keys.map(k=>'<kbd>'+k+'</kbd>').join('')+'</div>';$('guideRows').append(r);
   }
