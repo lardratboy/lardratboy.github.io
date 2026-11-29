@@ -168,6 +168,8 @@ table.dt tr.hi td{color:#e6faff;background:rgba(0,229,255,.05)}
 details{margin-top:12px;font-family:var(--mono);font-size:11px;color:var(--mid)}
 details summary{cursor:pointer;color:var(--dim);letter-spacing:.1em}
 
+.ref{font-family:var(--mono);font-size:.82em;color:#8fb7cc;border-bottom:1px dotted rgba(143,183,204,.45);cursor:copy;white-space:nowrap}
+.ref:hover{color:#e6faff}
 footer{padding:60px 0 0;font-family:var(--mono);font-size:11px;color:var(--dim);line-height:1.9}
 footer a{color:var(--mid)}
 
@@ -190,14 +192,16 @@ footer a{color:var(--mid)}
     <li><a href="#s6" data-nav="s6">6 · Kit lab</a></li>
     <li><a href="#s7" data-nav="s7">7 · Costs</a></li>
     <li><a href="#s8" data-nav="s8">8 · Colour</a></li>
-    <li><a href="#s9" data-nav="s9">9 · Endless</a></li>
+    <li><a href="#s9" data-nav="s9">9 · Placed copies</a></li>
+    <li><a href="#s10" data-nav="s10">10 · Universes</a></li>
+    <li><a href="#s11" data-nav="s11">11 · Where to read</a></li>
   </ol>
 </nav>
 
 <div class="wrap">
 
 <header>
-  <div class="eyebrow">dag-core.js &nbsp;·&nbsp; kit-core.js &nbsp;·&nbsp; interactive companion</div>
+  <div class="eyebrow">dag-core.js &nbsp;·&nbsp; kit-core.js &nbsp;·&nbsp; scene-core.js &nbsp;·&nbsp; universe-core.js &nbsp;·&nbsp; interactive companion</div>
   <h1>DAGs &amp; Kits</h1>
   <p class="lede" style="margin-top:22px">The kit world is 65,536 voxels on a side and holds
   3.4 trillion solid voxels. It is stored in fewer nodes than a 100×100 thumbnail has pixels, and built in
@@ -310,6 +314,16 @@ footer a{color:var(--mid)}
   it is composed directly, with no unions. The prune still matters, because <code>buildKit</code> makes every
   library entry, and an entry no one picked is dropped. Every chunk worker gets a copy of the store, so
   dead nodes cost memory several times over.</p>
+
+  <p><b>Editing grows the store the same way.</b> In the viewer a block, a carve and a drop are ops in one log
+  (<code>log-core.js</code>), and each one interns the nodes its change needs into the live store and moves the root. Nothing
+  is overwritten, so the old root is still whole, which is what an undo goes back to. That is also why a worker can follow an
+  edit cheaply. Ids only grow, so the worker needs just the new end of the keys: a <b>tail</b>, under 1 KB a click on clay and
+  terrain, against a whole snapshot (79 MB for the D = 12 caves). The tail goes on the same port as the jobs, before any job
+  can name the new root, so a job never runs against nodes from its future (<code>createTailer</code>,
+  <code>stream-core.js</code>). The dead nodes an edit leaves are pruned where a world leaves the page: a save writes only
+  what its root reaches (<code>flatten-core.js</code>, <code>vdag-core.js</code>), and a placement prunes the child's
+  keys before interning them (<code>importSteps</code>, §9).</p>
 </section>
 
 <!-- ============================ 3 ============================ -->
@@ -413,7 +427,10 @@ footer a{color:var(--mid)}
   structural ones and, by default, four block-showroom specimens as ornaments. <b>Each level above</b> is a
   library of assemblies. An assembly picks a <em>mask</em> (which of its 64 slots are filled) and, for each filled slot,
   an entry of the level below and one of the 24 rotations. The top level has one entry, which is the world.
-  Since parts are 2⁴ on a side and each level is two binary levels, <b>D = 4 + 2L</b>.</p>
+  Since parts are 2⁴ on a side and each level is two binary levels, <b>D = 4 + 2L</b>. The smallest kit,
+  D = 6, is one level: a single 64³ assembly of parts standing on its floors. The viewer opens the kit at
+  D = 8 (two levels, in level-1 colour frames), and the endless lattice's kits are D = 8 too. D = 14 is
+  <code>kitDesc</code>'s default, which the experiments and this page's numbers use.</p>
 
   <div class="warnbox" id="modfail"></div>
 
@@ -523,8 +540,11 @@ footer a{color:var(--mid)}
   from the descriptor in a fraction of a millisecond, so nothing but the descriptor ever needs to be sent anywhere. A chunk
   worker gets <code>{ kind: 'kit', … }</code> and rebuilds the colour field itself. The draws come in a fixed order
   (the mask, a skyline's heights, then each filled slot's child and turn), so adding one draw anywhere
-  moves every later choice. That is why <code>stream.test.js</code> pins the D = 10 kit to 76,250,785 voxels and 3,092
-  nodes.</p>
+  moves every later choice. That is why the D = 10 kit is pinned to 76,250,785 voxels and 3,092
+  nodes, in Node (<code>kit-core.test.js</code>, and <code>vdag-core.test.js</code>'s fixture) and in the browser
+  (<code>test/browser/stream.test.js</code>, the viewer's own build). The same descriptor names a kit in a
+  universe: <code>kit:5</code> in the endless lattice is <code>kitDesc({ D: 8, seed: 5 })</code>, built by every
+  world worker from those few numbers (§10).</p>
 </section>
 
 <!-- ============================ 7 ============================ -->
@@ -623,94 +643,245 @@ footer a{color:var(--mid)}
 
 <!-- ============================ 9 ============================ -->
 <section id="s9">
-  <div class="shead"><span class="snum">09</span><h2>How far is endless</h2></div>
+  <div class="shead"><span class="snum">09</span><h2>Placed copies: where the grid still counts</h2></div>
 
-  <p>A view's cost depends on the view, not the world: 0.3–15M cubes and 1–100 MB at the default detail, whatever
-  the world's size. The kit's node count barely moves with D either (4,935 → 6,261 → 6,990 for D = 12, 14, 16). So
-  the questions about scale are about numbers and engine assumptions, not storage. Slide D.</p>
+  <p>The kit is built so that every copy lands on the grid. A slot of a level-<i>k</i> assembly is a
+  level-(2<i>k</i> + 4) node, so a copy of an entry <em>is</em> that entry's node, and costs nothing. Placing
+  a whole world inside another one by hand (a knight in a kit, a drop in edit mode) has no such luck. scene-core's
+  <code>bakeScene</code> brings the child into the parent's store, turns it with <code>store.transform</code>,
+  and places it top down. A parent node that lands exactly on a child node <em>is</em> that node; only the nodes
+  the offset cuts are new. Then it <code>union</code>s the result in. So the question for a second copy is how many
+  of its nodes the first copy already made.</p>
+
+  <p>Below, the real <code>bakeScene</code> puts two copies of a D = 8 kit (an endless-lattice cell's world,
+  <code>kit:1</code>) into an empty D = 10 world, all in one store, and counts nodes by level. The second copy is
+  moved Δ voxels along x from the first and turned.</p>
 
   <div class="stage">
     <div class="ctrls">
-      <div class="cgroup">
-        <label class="lbl" for="s9d">World depth D <span class="val" id="s9dv">16</span></label>
-        <input type="range" id="s9d" min="4" max="32" step="1" value="16" style="width:300px">
+      <div class="cgroup"><label class="lbl">First copy at</label><div class="chips" id="pcA"></div></div>
+      <div class="cgroup"><label class="lbl">Second copy: Δx from the first</label><div class="chips" id="pcD"></div></div>
+      <div class="cgroup"><label class="lbl">Second copy turned</label><div class="chips" id="pcT"></div></div>
+    </div>
+    <div class="twoL">
+      <div>
+        <h3>Nodes by level</h3>
+        <table class="dt" id="tbPC"><thead><tr>
+          <th>level</th><th>side</th><th class="n">first copy</th><th class="n">second, not in the first</th><th class="n">new in the scene</th>
+        </tr></thead><tbody><tr><td colspan="5">…</td></tr></tbody></table>
+      </div>
+      <div>
+        <h3>The same copy as an instance</h3>
+        <div class="read" id="rdPCi" style="margin-top:0"></div>
+        <pre class="code" id="pcMat" style="margin-top:10px"></pre>
+        <div class="read" id="rdPC"></div>
       </div>
     </div>
-    <canvas id="cv9" height="200" aria-label="A ruler of depths from 4 to 32 with the engine's limits marked"></canvas>
-    <div class="read" id="rd9"></div>
-    <div class="verdict" id="vd9"></div>
+    <div class="verdict" id="vdPC"></div>
   </div>
 
-  <p>The next step you asked about is a universe packed full, with caves next to a kit: <b>many DAGs active at once</b>.
-  Today a world is one store, one root and one depth, built whole and copied whole to every worker.
-  <code>universekit.md</code> proposes a <b>universe tree</b> whose top levels are computed from a hash of
-  where they are, never stored, and whose leaves are <b>regions</b>. Each region is a whole world named by a descriptor and
-  built on demand.</p>
+  <p>What it shows, and what scenegraph.md §11 measured with the knight:</p>
+  <ul class="plain">
+    <li><b>A copy shares every level below the largest power of two dividing Δ.</b> Moved by Δ, a level-<i>k</i>
+      node of the copy is the child cut at (Δ mod 2<sup><i>k</i></sup>), so where 2<sup><i>k</i></sup> divides Δ it is the
+      first copy's node again. Δ = 258 is 2 × 129: only voxels and level 1 are shared, and the copy costs most of a
+      copy (85% for the knight, 82% for this kit). Δ = 272 = 16 × 17 shares levels 0–4: 1.9% for the knight, 21% here,
+      where more of the kit's nodes sit above level 4.</li>
+    <li><b>Alignment is relative.</b> Put the first copy off the grid and the rule still holds, because it is about the
+      offset <em>between</em> copies. For level design: snap each placement to a grid relative to the others of its kind.</li>
+    <li><b>A turn pays for every node the world doesn't already hold in that turn.</b> A turned node is a different node (§3),
+      all the way down, unless the store has met that turn of it before. The knight holds no turned copy of itself, so a turned
+      knight cost 86–87% (scenegraph.md §11). A kit is the opposite case. It places its parts in all four turns about y, so a
+      kit turned about y finds every part, and everything below the parts, already made. It pays only for the assemblies
+      above them: 77 of 965 nodes at D = 8. Lying down it pays 69%, because an upright kit holds no part lying down.
+      Mirrored it pays 56%: a kit turns by the 24 rotations only, so only the parts that are their own mirror image are
+      shared. Each further copy with the same turn, on the grid, is free again.</li>
+    <li><b>Contact costs.</b> Where a copy meets something (the first copy, a wall, the ground), the nodes that hold both are
+      new. In the kit even an aligned knight cost 20–26%. The "new in the scene" column counts those too.</li>
+  </ul>
+
+  <p>Labelled edges would make the turn free, and nothing has them yet. Drawing the copy as an <b>instance</b> does it
+  today, for every case at once. The world keeps its own DAG in its own frame, and the copy is a transform: a
+  whole-voxel offset, one of the 48 turns and a power-of-two scale, which the vertex shader applies as a 3×3 matrix
+  (<code>turnMatrix</code>). That costs no nodes, whatever Δ and the turn. The price is that an instance isn't part of
+  the parent's DAG: a ray or an edit has to ask each world in its own frame (<code>compositeWorld</code>). That trade is
+  what decided the universe (§10). Baking stays the way to make a placement part of a world: a drop in edit mode is a bake.</p>
+</section>
+
+<!-- ============================ 10 ============================ -->
+<section id="s10">
+  <div class="shead"><span class="snum">10</span><h2>Universes, and how far is endless</h2></div>
+
+  <p>When this page was first written, a universe of many worlds was a proposal (<code>universekit.md</code>): a
+  universe tree whose top levels would be computed from a hash and never stored, with whole worlds as its leaves at
+  level 16, all in one DAG over a shared base store. What was built (<code>universe-plan.md</code>, 2026-11-19) takes the
+  other road, for §9's reason. <b>Each world keeps its own DAG, in its own frame, and is drawn as an instance</b>:
+  <code>{ world, at, turn, scale }</code>, a whole-voxel corner, one of the 48 turns and a power-of-two scale. Nothing
+  is baked into a universe DAG, so a turned or off-grid copy costs no nodes. A world drawn many times is built once.</p>
 
   <div class="stage">
-    <svg id="uni" viewBox="0 0 1000 330" width="100%" role="img" aria-label="Universe tree: computed levels above region roots, each region a DAG over a shared base store">
+    <svg id="uni" viewBox="0 0 1000 300" width="100%" role="img" aria-label="Universe as built: instances on a plane, each naming a world; each world one store; the chunk cache keyed by world and chunk">
       <defs>
         <marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#5a627a"/></marker>
       </defs>
       <g font-family="ui-monospace,SF Mono,Menlo,monospace" font-size="12">
-        <text x="20" y="34" fill="#5a627a">level 24–17</text>
-        <text x="20" y="50" fill="#5a627a">computed, never stored</text>
-        <circle cx="500" cy="38" r="9" fill="none" stroke="#00e5ff" stroke-dasharray="3 3"/>
-        <g stroke="#00e5ff" stroke-dasharray="3 3" stroke-width="1" opacity=".7">
-          <line x1="500" y1="47" x2="300" y2="98"/><line x1="500" y1="47" x2="500" y2="98"/><line x1="500" y1="47" x2="700" y2="98"/>
-        </g>
-        <g fill="none" stroke="#00e5ff" stroke-dasharray="3 3">
-          <circle cx="300" cy="106" r="8"/><circle cx="500" cy="106" r="8"/><circle cx="700" cy="106" r="8"/>
-        </g>
-        <g stroke="#00e5ff" stroke-dasharray="3 3" opacity=".6">
-          <line x1="300" y1="114" x2="210" y2="160"/><line x1="300" y1="114" x2="390" y2="160"/>
-          <line x1="500" y1="114" x2="560" y2="160"/><line x1="700" y1="114" x2="760" y2="160"/>
-        </g>
-        <text x="20" y="182" fill="#5a627a">level 16</text>
-        <text x="20" y="198" fill="#5a627a">region roots</text>
+        <text x="20" y="30" fill="#5a627a">the plane</text>
+        <text x="20" y="46" fill="#5a627a">instances</text>
         <g>
-          <rect x="160" y="162" width="104" height="34" rx="4" fill="rgba(0,229,255,.08)" stroke="#00e5ff"/>
-          <text x="212" y="184" text-anchor="middle" fill="#cfefff">kit:4182</text>
-          <rect x="340" y="162" width="104" height="34" rx="4" fill="rgba(255,196,79,.08)" stroke="#ffc44f"/>
-          <text x="392" y="184" text-anchor="middle" fill="#ffe2a0">caves:77</text>
-          <rect x="510" y="162" width="104" height="34" rx="4" fill="none" stroke="#2a3040" stroke-dasharray="4 3"/>
-          <text x="562" y="184" text-anchor="middle" fill="#5a627a">(empty)</text>
-          <rect x="708" y="162" width="104" height="34" rx="4" fill="rgba(0,229,255,.08)" stroke="#00e5ff"/>
-          <text x="760" y="184" text-anchor="middle" fill="#cfefff">kit:9</text>
+          <rect x="150" y="20" width="96" height="44" rx="4" fill="rgba(0,229,255,.08)" stroke="#00e5ff"/>
+          <text x="198" y="39" text-anchor="middle" fill="#cfefff">kit:4182</text><text x="198" y="55" text-anchor="middle" fill="#5a627a">upright</text>
+          <rect x="256" y="20" width="96" height="44" rx="4" fill="rgba(0,229,255,.08)" stroke="#00e5ff"/>
+          <text x="304" y="39" text-anchor="middle" fill="#cfefff">kit:4182</text><text x="304" y="55" text-anchor="middle" fill="#5a627a">turned 90°</text>
+          <rect x="362" y="20" width="96" height="44" rx="4" fill="rgba(0,229,255,.08)" stroke="#00e5ff"/>
+          <text x="410" y="39" text-anchor="middle" fill="#cfefff">kit:4183</text><text x="410" y="55" text-anchor="middle" fill="#5a627a">at ×2</text>
+          <rect x="468" y="20" width="96" height="44" rx="4" fill="rgba(255,196,79,.08)" stroke="#ffc44f"/>
+          <text x="516" y="39" text-anchor="middle" fill="#ffe2a0">city:77</text><text x="516" y="55" text-anchor="middle" fill="#5a627a">upright</text>
+          <rect x="574" y="20" width="96" height="44" rx="4" fill="rgba(255,196,79,.08)" stroke="#ffc44f"/>
+          <text x="622" y="39" text-anchor="middle" fill="#ffe2a0">city:77</text><text x="622" y="55" text-anchor="middle" fill="#5a627a">turned 180°</text>
+          <rect x="680" y="20" width="96" height="44" rx="4" fill="none" stroke="#2a3040" stroke-dasharray="4 3"/>
+          <text x="728" y="39" text-anchor="middle" fill="#5a627a">flat:8</text><text x="728" y="55" text-anchor="middle" fill="#5a627a">park</text>
+          <rect x="786" y="20" width="96" height="44" rx="4" fill="none" stroke="#2a3040" stroke-dasharray="4 3"/>
+          <text x="834" y="39" text-anchor="middle" fill="#5a627a">flat:8</text><text x="834" y="55" text-anchor="middle" fill="#5a627a">park</text>
         </g>
-        <g stroke="#5a627a" marker-end="url(#ar)">
-          <line x1="212" y1="198" x2="212" y2="232"/><line x1="392" y1="198" x2="392" y2="232"/><line x1="760" y1="198" x2="760" y2="232"/>
+        <g stroke="#5a627a" marker-end="url(#ar)" opacity=".8">
+          <line x1="198" y1="66" x2="248" y2="126"/><line x1="304" y1="66" x2="272" y2="126"/>
+          <line x1="410" y1="66" x2="410" y2="126"/>
+          <line x1="516" y1="66" x2="560" y2="126"/><line x1="622" y1="66" x2="580" y2="126"/>
+          <line x1="728" y1="66" x2="812" y2="126"/><line x1="834" y1="66" x2="832" y2="126"/>
         </g>
-        <text x="20" y="252" fill="#5a627a">level 15–0</text>
-        <text x="20" y="268" fill="#5a627a">real DAGs, on demand</text>
-        <rect x="150" y="236" width="124" height="30" rx="4" fill="none" stroke="#2a4a56"/>
-        <text x="212" y="255" text-anchor="middle" fill="#8e97ad">tail: ~7K nodes</text>
-        <rect x="330" y="236" width="124" height="30" rx="4" fill="none" stroke="#56482a"/>
-        <text x="392" y="255" text-anchor="middle" fill="#8e97ad">tail: 84K nodes</text>
-        <rect x="698" y="236" width="124" height="30" rx="4" fill="none" stroke="#2a4a56"/>
-        <text x="760" y="255" text-anchor="middle" fill="#8e97ad">tail: ~7K nodes</text>
-        <rect x="150" y="290" width="672" height="28" rx="4" fill="rgba(0,229,255,.05)" stroke="#2a4a56"/>
-        <text x="486" y="308" text-anchor="middle" fill="#9fe8ff">shared base store: parts, specimens, detail materials, built once, same ids everywhere</text>
-        <g stroke="#2a4a56"><line x1="212" y1="266" x2="212" y2="290"/><line x1="392" y1="266" x2="392" y2="290"/><line x1="760" y1="266" x2="760" y2="290"/></g>
+        <text x="20" y="146" fill="#5a627a">worlds</text>
+        <text x="20" y="162" fill="#5a627a">one store each</text>
+        <rect x="190" y="128" width="140" height="50" rx="4" fill="none" stroke="#2a4a56"/>
+        <text x="260" y="148" text-anchor="middle" fill="#9fe8ff">kit:4182, D = 8</text><text x="260" y="166" text-anchor="middle" fill="#8e97ad">~1,000 nodes</text>
+        <rect x="340" y="128" width="140" height="50" rx="4" fill="none" stroke="#2a4a56"/>
+        <text x="410" y="148" text-anchor="middle" fill="#9fe8ff">kit:4183, D = 8</text><text x="410" y="166" text-anchor="middle" fill="#8e97ad">~1,000 nodes</text>
+        <rect x="500" y="128" width="140" height="50" rx="4" fill="none" stroke="#56482a"/>
+        <text x="570" y="148" text-anchor="middle" fill="#ffe2a0">city:77, D = 9</text><text x="570" y="166" text-anchor="middle" fill="#8e97ad">built in a worker</text>
+        <rect x="752" y="128" width="140" height="50" rx="4" fill="none" stroke="#2a3040"/>
+        <text x="822" y="148" text-anchor="middle" fill="#8e97ad">flat:8</text><text x="822" y="166" text-anchor="middle" fill="#5a627a">8 nodes, every gap</text>
+        <g stroke="#2a4a56"><line x1="260" y1="178" x2="260" y2="222"/><line x1="410" y1="178" x2="410" y2="222"/><line x1="570" y1="178" x2="570" y2="222"/><line x1="822" y1="178" x2="822" y2="222"/></g>
+        <text x="20" y="244" fill="#5a627a">chunk cache</text>
+        <rect x="150" y="222" width="742" height="34" rx="4" fill="rgba(0,229,255,.05)" stroke="#2a4a56"/>
+        <text x="521" y="244" text-anchor="middle" fill="#9fe8ff">keyed by (world, chunk): two instances of kit:4182 share every chunk; the shader turns them (uTurn)</text>
+        <text x="521" y="284" text-anchor="middle" fill="#5a627a">one cut over the forest (selectForest): each instance's tree cut at the eye mapped into its frame, one heap, one budget</text>
       </g>
     </svg>
   </div>
 
-  <p>The recommended store shape is <b>layers</b>: a shared base, with the parts, the specimens and the IFS materials,
-  plus a tail of new nodes per region. Builds are deterministic, so the main thread and every worker get the same
-  ids from the same name, and <b>no store is shipped</b>. A job says "region kit:4182, lod 3, chunk 5,0,7", and the
-  worker builds the region (about 50 ms for a kit) or takes it from its own cache. That is the kit's
-  "named, not shipped" applied one level up. It is a discussion starter, not a plan. The open questions (which
-  universe, flat or full, how big, gaps between regions, unique or repeated) are listed at the end of
-  <code>docs/universekit.md</code>.</p>
+  <p>A world is still <b>named, not shipped</b>, as the kit always was: <code>kit:4182</code> is
+  <code>kitDesc({ D: 8, seed: 4182 })</code>, and a world worker builds it from that. The <b>endless lattice</b>
+  (<code>endless:&lt;seed&gt;</code>) takes this as far as it goes. The plane is cut into cells of 512, and which world a cell
+  holds is a function of the seed and the cell's (i, j) alone (<code>cellOf</code>). Districts come from a slow field
+  (<code>districtOf</code>), and a district's cells draw their worlds from a small pool of seeds, each turned about y. So a
+  world built once is drawn by many cells, which is instancing doing at the scale of worlds what hash-consing does at the
+  scale of nodes. The map below runs the real <code>universe-core.js</code>. Hover over a cell to see its world and every
+  other cell that draws the same one, and click one to build it.</p>
+
+  <div class="stage">
+    <div class="ctrls">
+      <div class="cgroup">
+        <label class="lbl" for="enSeed">Seed</label>
+        <input type="number" id="enSeed" min="1" max="65535" value="1">
+      </div>
+      <div class="cgroup">
+        <label class="lbl">Move</label>
+        <div class="chips"><button id="enHome">back to 0, 0</button></div>
+      </div>
+      <div class="legend" style="margin:0 0 4px auto" id="enLeg"></div>
+    </div>
+    <canvas id="cvEn" class="look" height="330" aria-label="The endless lattice's cells around the origin, coloured by the kind of world each draws. Drag to pan."></canvas>
+    <div class="read" id="rdEn"></div>
+    <div class="read" id="rdEn2"></div>
+    <div class="verdict" id="vdEn"></div>
+  </div>
+
+  <p>The page shows a <b>window</b> of this: the 69 cells within 4 of the cell you're over (<code>endlessWindow</code>),
+  laid out on one plane at one height, with every grounded world's datum lined up. When you fly past the centre cell's edge by
+  64 voxels, the window re-centres and the page moves every position it holds by the same whole number of voxels
+  (<code>shiftOrigin</code>). Whole numbers are exact in float64, so nothing on the screen moves, and <b>no coordinate the page
+  holds is ever more than 4,608 across</b>, however far you fly. Worlds are built in two world workers, nearest first.
+  Built worlds stay on the main thread under 96 MB, and the chunk workers hold only the window's. The cut over the forest
+  is the LOD explainer's §2, and the renderer explainer's §11 draws a fixed universe from above.</p>
+
+  <p>So "how far is endless" stopped being a question about depth. A world's depth still matters, for what one world can be,
+  and this ruler shows where each depth meets the engine. Slide D.</p>
+
+  <div class="stage">
+    <div class="ctrls">
+      <div class="cgroup">
+        <label class="lbl" for="s10d">World depth D <span class="val" id="s10dv">16</span></label>
+        <input type="range" id="s10d" min="4" max="32" step="1" value="16" style="width:300px">
+      </div>
+    </div>
+    <canvas id="cv10" height="220" aria-label="A ruler of depths from 4 to 32 with the engine's limits marked"></canvas>
+    <div class="read" id="rd10"></div>
+    <div class="verdict" id="vd10"></div>
+  </div>
+
+  <p>What isn't built: <b>layers</b>, a shared base store under worlds of several seeds (universe-plan Q7). Today each world
+  worker holds a snapshot of every world the window wants, and no two worlds share a node. The kit's
+  ornament library is one library for every seed already, so it would be the first layer.</p>
+</section>
+
+<!-- ============================ 11 ============================ -->
+<section id="s11">
+  <div class="shead"><span class="snum">11</span><h2>The rules, and where to read</h2></div>
+
+  <p>Each has a test behind it, and most are a sentence in <code>CLAUDE.md</code>. They're the finer points of the sections above, in the form you'd trip over them.</p>
+  <table class="dt">
+    <thead><tr><th>rule</th><th>why</th><th>held by</th></tr></thead>
+    <tbody>
+      <tr><td class="k">ids are interned children-first</td><td><code>createClasses</code>, <code>census</code> and <code>prune</code> walk ids in order on the strength of it; <code>union</code>, <code>graft</code>, <code>importKeys</code> and <code>prune</code> keep it, like every builder (§2)</td><td><code>dag-core.test.js</code>: importKeys "children first and merged", prune "in order"; <code>kit-core.test.js</code>: "ids are children-first"</td></tr>
+      <tr><td class="k">never compare a count to 8<sup>level</sup>: ask <code>isFull</code></td><td>counts are float64, and past level 17 a node one voxel short of full has the full count (§10's ruler)</td><td><code>edit-core.test.js</code>: "isFull against exact counts", where a job once differed from <code>expandChunk</code>; <code>export-core.test.js</code> at D = 20</td></tr>
+      <tr><td class="k">a kit is its descriptor</td><td>the plan is rebuilt from a few numbers anywhere, so nothing else is sent to a worker, and <code>kit:5</code> names a world (§6, §10)</td><td><code>kit-core.test.js</code>: "the plan is its descriptor"; the D = 10 pin there, in <code>vdag-core.test.js</code> and in the browser's <code>stream.test.js</code></td></tr>
+      <tr><td class="k">a kit's draws come in a fixed order</td><td>adding a draw anywhere moves every later choice, and so every kit (§6)</td><td><code>kit-core.test.js</code>: "the default kits are unchanged by the share and the library", "the ornament share: one draw"</td></tr>
+      <tr><td class="k">a stamp checks the composition, not the plan's promises</td><td>the first floors had holes and the dense stamp passed (§5)</td><td><code>kit-core.test.js</code>: "a grounded world is solid for y &lt; 4, edge to edge", "the plan: floors, upright top levels"</td></tr>
+      <tr><td class="k"><code>specimen-core.js</code> is a verbatim port</td><td>the ornaments are block-showroom's specimens; goldens come only from builds that equal the sibling's (§5)</td><td><code>specimen-core.test.js</code>: the goldens, and byte for byte against the sibling when it's beside the repo</td></tr>
+      <tr><td class="k">an aligned copy costs only the levels above its alignment</td><td>a level-<i>k</i> node of a copy is the child cut at Δ mod 2<sup><i>k</i></sup> (§9)</td><td><code>scene-core.test.js</code>: "an aligned copy costs only the levels above it"; this page, live</td></tr>
+      <tr><td class="k">a placement's two forms hold each other</td><td><code>bakeScene</code> and <code>compositeWorld</code> share nothing but <code>boxHits</code> and <code>child()</code>, so each checks the other (§9)</td><td><code>scene-core.test.js</code>: "every bake is the dense stamp, and the composite answers as the bake does", and its mutants</td></tr>
+      <tr><td class="k">an instance draws its bake's frame</td><td>instances that a bake could also make must draw the bake's frame, byte for byte; one plain instance draws the plain world's (§10)</td><td>the browser's <code>universe.test.js</code>: "instances as their bake, one as the plain world"</td></tr>
+      <tr><td class="k">a cell's world is a function of (seed, i, j)</td><td>the same seed makes the same universe whichever way you fly in; the origin moves by whole voxels, so nothing on screen does (§10)</td><td><code>universe-core.test.js</code>: "the endless lattice", 63 mutants; <code>endlessSelftest</code>: a frame unchanged by the origin, byte for byte</td></tr>
+      <tr><td class="k">a tail reaches a worker before any job naming its root</td><td>on the jobs' own port, in order; anywhere else a job could read a table from its future (§2)</td><td><code>stream-core.test.js</code>: "a runner fed tails equals a runner given a fresh snapshot", for blocks and drops too</td></tr>
+    </tbody>
+  </table>
+
+  <h3 style="margin-top:34px">Reading order for the code</h3>
+  <p>Line numbers are looked up as the page loads, so they're right for the files you're serving. Click one to copy <code>file:line</code>.</p>
+  <table class="dt" style="max-width:980px">
+    <thead><tr><th>#</th><th>where</th><th>what to read for</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td><span class="ref" data-f="dag-core.js" data-q="export function createStore"></span></td><td><code>intern</code>: a node is its key, looked up before it's made (§1); and the store's other builders.</td></tr>
+      <tr><td>2</td><td><span class="ref" data-f="dag-core.js" data-q="export function prune"></span></td><td>One sweep from the top id down, with no stack (§2).</td></tr>
+      <tr><td>3</td><td><span class="ref" data-f="dag-core.js" data-q="export function createClasses"></span></td><td>Oh classes under a group of transforms: what labelled edges would save (§3).</td></tr>
+      <tr><td>4</td><td><span class="ref" data-f="dag-core.js" data-q="export function createCounts"></span> <span class="ref" data-f="dag-core.js" data-q="export function isFull"></span></td><td>A count a node, and the exact full test past level 17.</td></tr>
+      <tr><td>5</td><td><span class="ref" data-f="kit-core.js" data-q="export function kitPlan"></span></td><td>The plan: masks, children and turns, drawn in a fixed order; floors and upright levels (§5, §6).</td></tr>
+      <tr><td>6</td><td><span class="ref" data-f="kit-core.js" data-q="export function buildKit"></span></td><td>Composition by <code>intern</code> alone, then the prune (§4).</td></tr>
+      <tr><td>7</td><td><span class="ref" data-f="kit-core.js" data-q="export function kitColour"></span></td><td>Colour frames, and the affine map cached per frame cell (§8).</td></tr>
+      <tr><td>8</td><td><span class="ref" data-f="scene-core.js" data-q="export function bakeScene"></span> <span class="ref" data-f="scene-core.js" data-q="export function compositeWorld"></span></td><td>A placement baked into the parent's DAG, and the same placement asked in its own frame (§9).</td></tr>
+      <tr><td>9</td><td><span class="ref" data-f="universe-core.js" data-q="export function frameOf"></span> <span class="ref" data-f="universe-core.js" data-q="export function turnMatrix"></span></td><td>An instance's frame and the 3×3 the shader turns it by (§9, §10).</td></tr>
+      <tr><td>10</td><td><span class="ref" data-f="universe-core.js" data-q="---- the endless lattice"></span> <span class="ref" data-f="universe-core.js" data-q="export function cellOf"></span></td><td>Districts, pools of seeds, the window and the rolling origin (§10).</td></tr>
+      <tr><td>11</td><td><span class="ref" data-f="stream-core.js" data-q="---- 4b. tails"></span></td><td>Why a tail is enough to follow an edit, and why its order matters (§2).</td></tr>
+      <tr><td>12</td><td><span class="ref" data-f="docs/kit-findings.md" data-q="## 1."></span> <span class="ref" data-f="docs/scenegraph.md" data-q="### 11.1 Baking the knight into the kit"></span> <span class="ref" data-f="docs/universe-plan.md" data-q="## 1. Why instances, not a bake"></span> <span class="ref" data-f="docs/clay-log.md" data-q="## 3. Where depth stops working"></span></td><td>The measurements behind §7, §9 and §10.</td></tr>
+    </tbody>
+  </table>
+
+  <h3 style="margin-top:34px">What this page leaves out</h3>
+  <ul class="plain">
+    <li>How a DAG becomes pixels: the chunk job, the cut, seams and the cover are the <a href="renderer-explainer.html">renderer explainer</a>'s and the <a href="lod-explainer.html">LOD explainer</a>'s.</li>
+    <li>Colour beyond the kit's gamut: named and baked fields, the one log's paint, saving an edited world, in the <a href="colorfields-explainer.html">colour fields explainer</a>.</li>
+    <li>The DAG drawn as a graph above its world: <a href="explore/">explore/</a>.</li>
+    <li>Labelled edges: measured (§3), never built. The DAG the workers walk is still the plain one.</li>
+  </ul>
 </section>
 
 <footer>
   Companion to <b>kit-plan.md</b>, <b>kit-findings.md</b>, <b>kit-results.md</b>, <b>kit-log.md</b>,
-  <b>hashcons-findings.md</b>, <b>labels-and-bricks.md</b> and <b>universekit.md</b> (all in <code>docs/</code>).<br>
-  §5–7's live builds import <code>dag-core.js</code> and <code>kit-core.js</code> unchanged; serve the folder
-  (<code>npm run serve</code>) and open <code>/dagskits-explainer.html</code>.<br>
-  Sections 1–4 and 8 are 2D teaching models of the 3D code: same algorithms, 4 children instead of 8, D4 instead of Oh.
+  <b>hashcons-findings.md</b>, <b>labels-and-bricks.md</b>, <b>scenegraph.md</b>, <b>universe-plan.md</b> and <b>universe-log.md</b> (all in <code>docs/</code>);
+  its own notes are <b>dagskits-explainer.md</b>.<br>
+  §5–7, §9 and §10's live parts import <code>dag-core.js</code>, <code>kit-core.js</code>, <code>scene-core.js</code>, <code>universe-core.js</code> and
+  <code>tile-worlds.js</code> unchanged; serve the folder (<code>npm run serve</code>) and open <code>/dagskits-explainer.html</code>.<br>
+  Sections 1–4 and 8 are 2D teaching models of the 3D code: same algorithms, 4 children instead of 8, D4 instead of Oh.<br>
+  Written 2026-11-04; refreshed 2026-11-28 against main at 223b3ea.
 </footer>
 
 </div>
@@ -719,9 +890,10 @@ footer a{color:var(--mid)}
 <script>
 'use strict';
 /* =====================================================================
-   Sections 1–4, 8, 9 and the nav: plain script, no imports, so they work
-   even when the page is opened from disk. The kit sections are the
-   module script at the end (they import the repo's own cores).
+   Sections 1–4, 8, §10's ruler, the source refs and the nav: plain script,
+   no imports, so they work even when the page is opened from disk. §5–7, §9
+   and §10's map are the module script at the end (they import the repo's own
+   cores).
    ===================================================================== */
 const REDUCED = window.matchMedia('(prefers-reduced-motion:reduce)').matches;
 const TREE_C = '#b98220', DAG_C = '#1d9db4', LIVE = '#00e5ff';
@@ -1278,21 +1450,27 @@ const S1 = (() => {
   draw();
 })();
 
-/* ================= SECTION 9 — scale ================= */
+/* ================= SECTION 10 — the depth ruler =================
+   Marks are the engine's, each from its source: KIT_LIMITS.D (6–16), the viewer's
+   KIT_OPENING (8), COUNT_EXACT_LEVEL (17, dag-core's isFull), CLAY_LIMITS.D and the
+   clay menu (20 and 28), the measured float32 eye (clay-log.md §3: fine at 20, plain
+   by 24), universeWorld's side (2^22), ivec3 and 1 << uD (30). */
 (() => {
-  const cv = document.getElementById('cv9');
+  const cv = document.getElementById('cv10');
   let D = 16;
   const MARKS = [
-    { D: 4, t: 'a part, 16³', c: '#8e97ad' },
-    { D: 10, t: 'kit test, D = 10', c: '#8e97ad' },
-    { D: 14, t: 'kit default', c: LIVE },
+    { D: 6, t: 'kit min: one level', c: '#8e97ad' },
+    { D: 8, t: "the viewer's kit, the lattice's", c: LIVE },
+    { D: 14, t: "kitDesc's default", c: LIVE },
     { D: 16, t: 'kit max: 6,990 nodes', c: LIVE },
-    { D: 20, t: 'ray path: float32 eye', c: '#ffc44f' },
-    { D: 24, t: 'universe, proposed', c: '#9fe8ff' },
+    { D: 17, t: 'counts exact to here', c: '#ffc44f' },
+    { D: 20, t: "clay menu's top", c: '#8e97ad' },
+    { D: 22, t: "walker's world, 2^22", c: '#9fe8ff' },
+    { D: 24, t: 'float32 ray eye: plain', c: '#ffc44f' },
+    { D: 28, t: '?clay= top', c: '#8e97ad' },
     { D: 30, t: 'ivec3, 1 << uD', c: '#ffc44f' },
-    { D: 32, t: 'D = 32 universe', c: '#9fe8ff' },
   ];
-  const NODES = { 12: 4935, 14: 6261, 16: 6990 };
+  const NODES = { 6: 357, 8: 963, 10: 3092, 12: 4935, 14: 6261, 16: 6990 };
   const SPEED = 2300;   // voxels a second, street speed with shift (universekit.md)
   const dur = s => s < 90 ? s.toFixed(s < 10 ? 1 : 0) + ' s' : s < 5400 ? (s / 60).toFixed(0) + ' min' : s < 172800 ? (s / 3600).toFixed(1) + ' h' : s < 1.2e6 ? (s / 86400).toFixed(1) + ' days' : (s / 604800).toFixed(1) + ' weeks';
   function draw(){
@@ -1307,7 +1485,7 @@ const S1 = (() => {
     g.fillText('D (side 2^D)', x1 - 70, base + 32);
     g.fillStyle = 'rgba(0,229,255,.10)'; g.fillRect(X(4), base - 6, X(Math.min(D, 32)) - X(4), 6);
     MARKS.forEach((m, i) => {
-      const lift = 18 + (i % 3) * 30;
+      const lift = 18 + (i % 4) * 30;
       g.strokeStyle = m.c; g.globalAlpha = 0.6; g.beginPath(); g.moveTo(X(m.D), base); g.lineTo(X(m.D), base - lift); g.stroke(); g.globalAlpha = 1;
       g.fillStyle = m.c; g.beginPath(); g.arc(X(m.D), base, 3, 0, 7); g.fill();
       const tw = g.measureText(m.t).width, tx = Math.min(Math.max(X(m.D) - tw / 2, 2), w - tw - 2);
@@ -1315,21 +1493,42 @@ const S1 = (() => {
     });
     g.strokeStyle = '#fff'; g.lineWidth = 2; g.beginPath(); g.moveTo(X(D), base - 12); g.lineTo(X(D), base + 8); g.stroke();
     const side = 2 ** D, vox = side ** 3, solid = vox * 0.012257, cross = side / SPEED;
-    document.getElementById('s9dv').textContent = D;
-    document.getElementById('rd9').innerHTML =
+    document.getElementById('s10dv').textContent = D;
+    document.getElementById('rd10').innerHTML =
       `<span>side <b>${fmt(side)}</b></span><span>cells <b>${human(vox)}</b></span>` +
       `<span>solid at the D = 16 kit's fill (1.23%) <b>${human(solid)}</b></span>` +
       `<span>across at street speed with shift <b>${dur(cross)}</b></span>` +
-      `<span>kit nodes <b>${NODES[D] ? fmt(NODES[D]) + ' (measured)' : D > 16 ? '~10K (extrapolated, not measured)' : '—'}</b></span>`;
-    document.getElementById('vd9').textContent =
-      D <= 16 ? 'Inside what the viewer runs today: one store, one root, built whole in tens of milliseconds.'
-      : D <= 20 ? 'Past the kit\'s limit (KIT_LIMITS.D = 16), but the numbers still hold: one deeper kit would be universe A, cheap and repetitive.'
-      : D <= 29 ? 'Past float32: an eye at 2^20 steps by 1/8 voxel and at 2^24 by 2. The ray path must trace relative to the cover tree\'s root chunk, as the raster already draws eye-relative. The far plane needs a horizon.'
-      : 'Past ivec3 cells and 1 << uD: the ray path stops at D = 30 without relative coordinates. Counts are Float64, so not exact here, but nothing needs them exact.';
+      `<span>kit nodes <b>${NODES[D] ? fmt(NODES[D]) + ' (measured)' : D > 16 ? 'past KIT_LIMITS.D' : '—'}</b></span>`;
+    document.getElementById('vd10').textContent =
+      D < 6 ? 'Smaller than any kit: a part is 16³ (D = 4).'
+      : D <= 16 ? 'A kit\'s range. Any of these builds whole in a few to tens of milliseconds; the viewer opens at 8, the experiments run 14.'
+      : D === 17 ? 'Past the kit\'s limit (KIT_LIMITS.D = 16). A node\'s voxel count, a float64, is still exact at this level.'
+      : D <= 20 ? 'Counts stop being exact past level 17: a node one voxel short of full has the full count. So nothing compares a count to 8^level; isFull walks down the solid nodes instead (dag-core, edit-log.md §2). The clay menu stops at 20, where the ray path still agrees with the raster.'
+      : D <= 29 ? 'Past every menu. The ray path\'s float32 eye starts to show at 22 and is plain by 24 (clay-log.md §3, measured); fixing it means an eye-relative ray pass, in both its GLSL and CPU twins. A universe doesn\'t need it: each world has its own D, and the endless lattice rolls its origin, so no coordinate passes 4,608.'
+      : 'Past ivec3 cells and 1 << uD: the ray path stops at D = 30 without relative coordinates.';
   }
-  document.getElementById('s9d').oninput = e => { D = +e.target.value; draw(); };
+  document.getElementById('s10d').oninput = e => { D = +e.target.value; draw(); };
   window.addEventListener('resize', draw);
   draw();
+})();
+
+/* ================= source references (the LOD explainer's) =================
+   A .ref names a file and a string in it, and shows file:line, looked up now, so
+   line numbers can't go stale. Click to copy. */
+(() => {
+  const sources = new Map();
+  const sourceOf = f => { if (!sources.has(f)) sources.set(f, fetch('./' + f).then(r => r.ok ? r.text() : '').catch(() => '')); return sources.get(f); };
+  (async () => {
+    for (const el of document.querySelectorAll('.ref[data-f]')){
+      const { f, q } = el.dataset, base = f.replace(/^.*\//, '');
+      el.textContent = base; el.title = 'copy ' + f;
+      el.onclick = () => { navigator.clipboard?.writeText(el.dataset.at || f); el.style.color = '#ffc44f'; setTimeout(() => { el.style.color = ''; }, 400); };
+      const text = await sourceOf(f), i = q ? text.indexOf(q) : -1;
+      if (i < 0){ el.title = `${f}: "${q}" not found`; continue; }
+      const line = text.slice(0, i).split('\n').length;
+      el.textContent = `${base}:${line}`; el.dataset.at = `${f}:${line}`; el.title = `copy ${f}:${line}`;
+    }
+  })();
 })();
 
 /* ================= nav highlight ================= */
@@ -1353,15 +1552,18 @@ const fail = msg => {
   el.innerHTML = msg;
   for (const id of ['rdK', 'mWhat']) { const r = document.getElementById(id); if (r) r.textContent = 'needs the cores: see the note in §5'; }
 };
-let dag, kit, attr;
+let dag, kit, attr, scene, uni, tiles;
 try {
-  [dag, kit, attr] = await Promise.all([import('./dag-core.js'), import('./kit-core.js'), import('./attr-core.js')]);
+  [dag, kit, attr, scene, uni, tiles] = await Promise.all([import('./dag-core.js'), import('./kit-core.js'), import('./attr-core.js'),
+    import('./scene-core.js'), import('./universe-core.js'), import('./tile-worlds.js')]);
 } catch (err) {
-  fail(`Sections 5–7 import <code>dag-core.js</code> and <code>kit-core.js</code> from this folder, and the browser refused (${String(err.message || err).replace(/</g, '&lt;')}). ` +
+  fail(`Sections 5–7, 9 and 10 import <code>dag-core.js</code>, <code>kit-core.js</code>, <code>scene-core.js</code> and <code>universe-core.js</code> from this folder, and the browser refused (${String(err.message || err).replace(/</g, '&lt;')}). ` +
        `Opened from disk, modules can't load: run <code>npm run serve</code> and open <code>http://localhost:8000/dagskits-explainer.html</code>.`);
   throw err;
 }
-const { createCounts, createClasses, OH48, MIRROR8, EMPTY, FULL } = dag;
+const { createCounts, createClasses, createStore, OH48, MIRROR8, EMPTY, FULL, FIRST_NODE } = dag;
+const { bakeScene } = scene;
+const { frameOf, turnMatrix } = uni;
 const { kitDesc, kitPlan, buildKit, kitColour, PARTS, PART_NAMES, partOcc, ornamentOcc, MASKS, Y_TURNS, sideOf, KIT_LIMITS } = kit;
 const { rgb8 } = attr;
 const fmt = n => n.toLocaleString('en-US');
@@ -1466,6 +1668,7 @@ function rebuildKit(){
   const t0 = performance.now(), plan = kitPlan(desc), planMs = performance.now() - t0;
   const k = buildKit(desc, plan);
   lab.k = k; lab.plan = plan; lab.planMs = planMs;
+  clearStreet();
   lab.voxels = createCounts(k.store).of(k.root);
   lab.colour = kitColour(desc, rgb8);
   lab.classes = null;
@@ -1522,7 +1725,12 @@ const chips = (host, items, cur, on) => {
     host.appendChild(b);
   }
 };
-chips(document.getElementById('kD'), [10, 12, 14, 16].map(d => [d, `${d} · ${fmt(2 ** d)}³`]), lab.D, d => { lab.D = d; setView(lab.view, false); schedule(); });
+/* D = 6 and 8 joined the viewer's menu on 2026-11-14 (KIT_LIMITS.D starts at 6,
+   kit-log §9). The viewer opens at D = 8 in level-1 frames (its KIT_OPENING), and the
+   endless lattice's kits are D = 8 too; 14 is kitDesc's default and the experiments'. */
+const D_NOTE = { 8: ' · the viewer\'s', 14: ' · kitDesc\'s' };
+chips(document.getElementById('kD'), [6, 8, 10, 12, 14, 16].filter(d => d >= KIT_LIMITS.D[0] && d <= KIT_LIMITS.D[1]).map(d => [d, `${d} · ${fmt(2 ** d)}³${D_NOTE[d] || ''}`]), lab.D,
+  d => { lab.D = d; if (d === 8 && lab.colourLevel === 2) lab.colourLevel = 1; setView(lab.view, false); schedule(); });
 chips(document.getElementById('kLibP'), Object.keys(LIB_PRESETS).map(k => [k, k]), 'default', k => { lab.libs = LIB_PRESETS[k] && LIB_PRESETS[k].slice(); schedule(); });
 chips(document.getElementById('kView'), [['street', 'street'], ['outside', 'outside'], ['above', 'above']], lab.view, v => setView(v, true));
 document.getElementById('kSeed').onchange = e => { lab.seed = Math.max(1, Math.min(65535, e.target.value | 0)); schedule(); };
@@ -1543,7 +1751,26 @@ function setView(v, go){
   lab.view = v;
   const V = VIEWS[v](lab.D);
   lab.eye = V.eye; lab.yaw = V.yaw; lab.pitch = V.pitch;
+  if (lab.k && lab.k.D === lab.D) clearStreet();
   if (go) render();
+}
+/* The street eye is a fixed fraction of the side, and on a small kit that point can
+   be inside a solid (D = 8 was: the first picture was all one wall). So, as the
+   experiments do (kit.mjs, kit-log §7), raise it a 256th of the side at a time until
+   a cube of min(16, side/16) voxels round it is empty. The D = 12–16 eyes are clear already. */
+function emptyBox(store, id, k, x, y, z, lo, hi){
+  const s = 2 ** k;
+  if (x >= hi[0] || y >= hi[1] || z >= hi[2] || x + s <= lo[0] || y + s <= lo[1] || z + s <= lo[2] || id === EMPTY) return true;
+  if (id === FULL) return false;
+  const h = s / 2;
+  for (let o = 0; o < 8; o++)
+    if (!emptyBox(store, store.child(id, o), k - 1, x + (o & 1) * h, y + (o >> 1 & 1) * h, z + (o >> 2) * h, lo, hi)) return false;
+  return true;
+}
+function clearStreet(){
+  if (lab.view !== 'street') return;
+  const { store, root, D } = lab.k, side = 2 ** D, r = Math.min(16, side / 16), e = lab.eye;
+  while (e[1] < side && !emptyBox(store, root, D, 0, 0, 0, e.map(v => v - r), e.map(v => v + r))) e[1] += Math.max(1, side / 256);
 }
 setView('street', false);
 
@@ -1601,6 +1828,7 @@ function render(quick = false){
   if (!lab.k) return;
   const my = ++job, { store, root, D } = lab.k, trace = makeTracer(store, root, D), colour = lab.colour;
   const dpr = Math.min(devicePixelRatio || 1, 1.5), cssW = cvK.clientWidth, cssH = K_CSS_H;
+  if (!cssW) return;   // a resize while the canvas has no width (a screenshot beyond the viewport does it)
   const W = Math.min(720, Math.round(cssW * dpr)), H = Math.round(W * cssH / cssW);
   cvK.width = W; cvK.height = H; cvK.style.height = cssH + 'px';
   rw = W; rh = H;
@@ -1794,6 +2022,198 @@ function chart(){
 }
 chart();
 addEventListener('resize', () => { chart(); render(); });
+
+/* Start a section's live part when it first comes near the screen. */
+const whenSeen = (id, f) => {
+  const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)){ io.disconnect(); f(); } }, { rootMargin: '300px 0px' });
+  io.observe(document.getElementById(id));
+};
+
+/* ---- §9 placed copies ------------------------------------------------------
+   Everything in ONE store, so equal content is an equal id across the three bakes:
+   A = the first copy alone, B = the second alone, S = both. "Second, not in the
+   first" is B's nodes missing from A's, level by level: the rule says none at
+   levels k where 2^k divides Δ (for an upright copy), which the verdict checks.
+   "New in the scene" is S's less A's, so it adds what contact costs. */
+whenSeen('s9', () => {
+  const C = { D: 8, P: 10 }, desc = kitDesc({ D: C.D, seed: 1 }), K = buildKit(desc);
+  const child = { store: K.store, root: K.root, D: C.D };
+  const st = { a: 0, d: 260, t: 0 };
+  const TURNS = [[0, 'upright'], [Y_TURNS[1], 'about y'], [Y_TURNS[2], 'about y, twice'], [10, 'lying down'], [1, 'mirrored in x']];
+  const DS = [256, 257, 258, 260, 264, 272, 288, 320, 384, 512];
+  const v2 = n => { let k = 0; while (n % 2 === 0 && k < 30){ n /= 2; k++; } return k; };
+  // The reachable nodes of a root, as a Set a level (children-first ids, so one sweep down).
+  const byLevel = (store, root) => {
+    const L = Array.from({ length: C.P + 1 }, () => new Set());
+    if (root < FIRST_NODE) return L;
+    const mark = new Uint8Array(store.maxId + 1); mark[root] = 1;
+    for (let id = root; id >= FIRST_NODE; id--){
+      if (!mark[id]) continue;
+      L[store.levelOf(id)].add(id);
+      for (let o = 0; o < 8; o++){ const c = store.child(id, o); if (c >= FIRST_NODE) mark[c] = 1; }
+    }
+    return L;
+  };
+  const own = byLevel(K.store, K.root).reduce((a, s) => a + s.size, 0);
+  function run(){
+    const store = createStore(), at1 = [st.a, 0, st.a], at2 = [st.a + st.d, 0, st.a];
+    const p1 = { world: child, at: at1 }, p2 = { world: child, at: at2, turn: st.t };
+    const t0 = performance.now();
+    const A = bakeScene(store, EMPTY, C.P, [p1]), B = bakeScene(store, EMPTY, C.P, [p2]), S = bakeScene(store, EMPTY, C.P, [p1, p2]);
+    // A turned copy is compared with the upright one at the same Δ, so the turn's share shows apart from the offset's.
+    const U = st.t ? bakeScene(store, EMPTY, C.P, [{ world: child, at: at2 }]) : B;
+    const ms = performance.now() - t0;
+    const LA = byLevel(store, A), LB = byLevel(store, B), LS = byLevel(store, S), LU = byLevel(store, U);
+    const sum = L => L.reduce((a, s) => a + s.size, 0), notIn = (X, Y) => X.reduce((a, s, k) => a + [...s].filter(id => !Y[k].has(id)).length, 0);
+    const second = sum(LB), upNot = notIn(LU, LA), upAll = sum(LU);
+    const v = v2(st.d), rows = [];
+    let notA = 0, newS = 0, broke = [];
+    for (let k = C.P; k >= 1; k--){
+      const nb = [...LB[k]].filter(id => !LA[k].has(id)).length, ns = [...LS[k]].filter(id => !LA[k].has(id)).length;
+      notA += nb; newS += ns;
+      if (st.t === 0 && k <= v && nb) broke.push(k);
+      rows.push(`<tr${k <= v && st.t === 0 ? ' class="hi"' : ''}><td class="k">${k}</td><td>${fmt(2 ** k)}³</td><td class="n">${fmt(LA[k].size)}</td><td class="n">${fmt(nb)}</td><td class="n">${fmt(ns)}</td></tr>`);
+    }
+    const firstN = sum(LA), pc = n => (100 * n / second).toFixed(1) + '%';
+    rows.push(`<tr><td class="k">all</td><td></td><td class="n">${fmt(firstN)}</td><td class="n">${fmt(notA)} of ${fmt(second)}</td><td class="n">${fmt(newS)}</td></tr>`);
+    document.querySelector('#tbPC tbody').innerHTML = rows.join('');
+    document.getElementById('rdPC').innerHTML =
+      `<span>the kit alone <b>${fmt(own)}</b> nodes</span><span>first copy placed <b>${fmt(firstN)}</b></span><span>second placed alone <b>${fmt(second)}</b></span>` +
+      `<span>Δ = <b>${st.d}</b> = 2<sup>${v2(st.d)}</sup> × ${st.d / 2 ** v2(st.d)}</span><span>${st.t ? 4 : 3} bakes <b>${ms.toFixed(0)} ms</b></span>`;
+    const f = frameOf({ at: at2, turn: st.t }, C.D), m = turnMatrix(f), r = i => [m[i], m[i + 3], m[i + 6]].map(x => (x < 0 ? '' : ' ') + x).join('  ');
+    document.getElementById('rdPCi').innerHTML = `<span>nodes <b>0</b></span><span>at <b>${at2.join(', ')}</b></span><span>turn <b>${st.t}</b>: ${turnName(st.t)}</span>`;
+    document.getElementById('pcMat').innerHTML = `<span class="c">// turnMatrix(frameOf(inst, ${C.D})): the shader's 3×3</span>\n${[0, 1, 2].map(r).join('\n')}`;
+    const lv = Math.min(v2(st.d), C.P);
+    let held = 0;   // the turned copy's levels, from 1 up, that are all nodes the first copy already holds
+    while (held < C.P && [...LB[held + 1]].every(id => LA[held + 1].has(id))) held++;
+    document.getElementById('vdPC').textContent = st.t !== 0
+      ? `Turned: ${fmt(notA)} of the second copy's ${fmt(second)} nodes (${pc(notA)}) aren't in the first; upright at the same Δ, ${fmt(upNot)} of ${fmt(upAll)} ` +
+        `(${(100 * upNot / upAll).toFixed(1)}%)${v2(st.d) >= 8 ? '' : ', since this Δ cuts nodes too (Δ = 256 or 512 shows the turn alone)'}. ` +
+        (held >= 4 ? `Levels 1–${held} are all nodes the first copy holds already: the kit has its parts in this turn. ` : held ? `Only levels 1–${held} are all held already: the kit has few of its parts in this turn. ` : '') +
+        `As an instance: 0 nodes.`
+      : broke.length ? `Check failed: 2^${v2(st.d)} divides Δ, yet the second copy has nodes of its own at level ${broke.join(', ')}.`
+      : `Checked live: 2^${lv} divides Δ = ${st.d}, and the second copy has no node of its own at levels 1–${lv} (highlighted). ` +
+        `${fmt(notA)} of its ${fmt(second)} nodes (${pc(notA)}) aren't the first copy's; in the scene ${fmt(newS)} are new, where touching the first copy counts too.`;
+    window.__placed = { a: st.a, d: st.d, t: st.t, first: firstN, second, notFirst: notA, newInScene: newS, upright: st.t ? { second: upAll, notFirst: upNot } : null, v: v2(st.d), broke, held, ms };
+  }
+  chips(document.getElementById('pcA'), [[0, '0, 0 (on the grid)'], [5, '5, 5 (off it)']], st.a, k => { st.a = k; run(); });
+  chips(document.getElementById('pcD'), DS.map(d => [d, String(d)]), st.d, k => { st.d = k; run(); });
+  chips(document.getElementById('pcT'), TURNS, st.t, k => { st.t = k; run(); });
+  run();
+});
+/* ---- §10 the endless lattice, from universe-core's own functions -------------
+   The map is cellOf over the cells in view; the square below it is cellOf over the
+   200 × 200 cells round (0, 0). The window outline is cellsAround(centre, radius),
+   the disc endlessWindow lays out. A click builds the cell's world with tile-worlds'
+   buildTile, the same build the page's world workers run. */
+whenSeen('s10', () => {
+  const { endlessOf, cellOf, districtOf, cellsAround, ENDLESS, ENDLESS_KINDS } = uni;
+  const cv = document.getElementById('cvEn'), PX = 13;
+  const KIND_C = { kit: [0, 229, 255], city: [255, 196, 79], dungeon: [230, 90, 80], scatter: [110, 210, 120], math: [190, 140, 255], file: [200, 200, 200] };
+  const grounds = tiles.tileGrounds(ENDLESS_KINDS);
+  const st = { seed: 1, ci: 0, cj: 0, hover: null, built: new Map(), L: null, square: null };
+  document.getElementById('enLeg').innerHTML = Object.entries(KIND_C).filter(([k]) => k !== 'file')
+    .map(([k, c]) => `<span><span class="swatch" style="background:rgb(${c})"></span>${k}</span>`).join('') +
+    `<span><span class="swatch" style="background:#141822;border:1px solid #2a3040"></span>park</span>`;
+  const shade = key => { let h = 0; for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return 0.45 + 0.55 * ((h % 997) / 997); };
+  function setSeed(seed){
+    st.seed = seed; st.L = endlessOf(seed, { grounds });
+    // 200 × 200 cells round (0, 0): the universe-log's measure of how much a world repeats.
+    const t0 = performance.now(), kinds = {}, worlds = new Map();
+    for (let j = -100; j < 100; j++) for (let i = -100; i < 100; i++){
+      const t = cellOf(st.L, i, j), k = t ? t.kind : 'park';
+      kinds[k] = (kinds[k] || 0) + 1;
+      if (t) worlds.set(t.world, (worlds.get(t.world) || 0) + 1);
+    }
+    st.square = { kinds, worlds: worlds.size, drawn: 40000 - kinds.park, ms: performance.now() - t0 };
+    draw();
+  }
+  let view = null;
+  function draw(){
+    const { g, w, h } = fit(cv), cols = Math.floor(w / PX), rows = Math.floor(h / PX);
+    const i0 = st.ci - (cols >> 1), j0 = st.cj - (rows >> 1), ox = (w - cols * PX) / 2, oy = (h - rows * PX) / 2;
+    view = { cols, rows, i0, j0, ox, oy, cells: [] };
+    const hk = st.hover && st.hover.t ? st.hover.t.world : null, worlds = new Map();
+    let parks = 0, same = 0;
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++){
+      const i = i0 + c, j = j0 + r, t = cellOf(st.L, i, j), x = ox + c * PX, y = oy + (rows - 1 - r) * PX;
+      view.cells.push(t);
+      if (!t){ parks++; g.fillStyle = '#141822'; g.fillRect(x + 1, y + 1, PX - 2, PX - 2); continue; }
+      worlds.set(t.world, (worlds.get(t.world) || 0) + 1);
+      const k = shade(t.world), col = KIND_C[t.kind] || [200, 200, 200], dim = hk && t.world !== hk ? 0.35 : 1;
+      g.fillStyle = `rgb(${col.map(v => v * k * dim | 0)})`;
+      g.fillRect(x + 1, y + 1, PX - 2, PX - 2);
+      if (t.scale) { g.fillStyle = '#050508'; g.fillRect(x + PX / 2 - 1.5, y + PX / 2 - 1.5, 3, 3); }
+      if (hk && t.world === hk){ same++; g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.strokeRect(x + 1, y + 1, PX - 2, PX - 2); }
+      if (st.built.has(t.world)){ g.strokeStyle = 'rgba(255,255,255,.6)'; g.lineWidth = 1; g.beginPath(); g.moveTo(x + 2, y + PX - 2); g.lineTo(x + PX - 2, y + 2); g.stroke(); }
+    }
+    // the window the page would hold with the eye over the middle cell
+    const win = cellsAround([st.ci, st.cj], ENDLESS.radius), inWin = new Set(win.map(([i, j]) => i + ',' + j));
+    g.strokeStyle = 'rgba(255,255,255,.75)'; g.lineWidth = 1.2; g.beginPath();
+    for (const [i, j] of win){
+      const x = ox + (i - i0) * PX, y = oy + (rows - 1 - (j - j0)) * PX;
+      if (!inWin.has(i + ',' + (j + 1))){ g.moveTo(x, y); g.lineTo(x + PX, y); }
+      if (!inWin.has(i + ',' + (j - 1))){ g.moveTo(x, y + PX); g.lineTo(x + PX, y + PX); }
+      if (!inWin.has((i - 1) + ',' + j)){ g.moveTo(x, y); g.lineTo(x, y + PX); }
+      if (!inWin.has((i + 1) + ',' + j)){ g.moveTo(x + PX, y); g.lineTo(x + PX, y + PX); }
+    }
+    g.stroke();
+    const winWorlds = new Set(win.map(([i, j]) => cellOf(st.L, i, j)).filter(Boolean).map(t => t.world));
+    const n = cols * rows, q = st.square;
+    document.getElementById('rdEn').innerHTML =
+      `<span>in view <b>${fmt(n)}</b> cells of ${ENDLESS.cell}²</span><span>parks <b>${fmt(parks)}</b></span>` +
+      `<span>distinct worlds <b>${fmt(worlds.size)}</b></span><span>cells a world <b>${((n - parks) / worlds.size).toFixed(1)}</b></span>` +
+      `<span>the window (outlined) <b>${win.length}</b> cells, <b>${winWorlds.size}</b> worlds</span>` +
+      `<span>centre <b>${st.ci}, ${st.cj}</b></span>`;
+    document.getElementById('rdEn2').innerHTML =
+      `<span>200 × 200 round 0, 0 <b>${fmt(q.drawn)}</b> cells drawing <b>${fmt(q.worlds)}</b> worlds (${(q.drawn / q.worlds).toFixed(1)} cells a world)</span>` +
+      Object.entries(q.kinds).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span>${k} <b>${fmt(v)}</b></span>`).join('') +
+      `<span>cellOf × 40,000 <b>${q.ms.toFixed(0)} ms</b></span>`;
+    window.__endless = { seed: st.seed, view: { cells: n, parks, worlds: worlds.size }, window: { cells: win.length, worlds: winWorlds.size }, square: q, hoverSame: same };
+  }
+  const cellAt = ev => {
+    const r = cv.getBoundingClientRect(), c = Math.floor((ev.clientX - r.left - view.ox) / PX), rr = view.rows - 1 - Math.floor((ev.clientY - r.top - view.oy) / PX);
+    if (c < 0 || rr < 0 || c >= view.cols || rr >= view.rows) return null;
+    const i = view.i0 + c, j = view.j0 + rr;
+    return { i, j, t: view.cells[rr * view.cols + c] };
+  };
+  let drag = null;
+  cv.addEventListener('pointerdown', ev => { drag = { x: ev.clientX, y: ev.clientY, ci: st.ci, cj: st.cj, moved: false }; cv.setPointerCapture(ev.pointerId); });
+  cv.addEventListener('pointermove', ev => {
+    if (drag){
+      const dx = Math.round((ev.clientX - drag.x) / PX), dy = Math.round((ev.clientY - drag.y) / PX);
+      if (dx || dy) drag.moved = true;
+      if (drag.moved){ st.ci = drag.ci - dx; st.cj = drag.cj + dy; hideTip(); draw(); return; }
+    }
+    const h = cellAt(ev);
+    if ((h && h.t && h.t.world) !== (st.hover && st.hover.t && st.hover.t.world)){ st.hover = h; draw(); } else st.hover = h;
+    if (!h){ hideTip(); return; }
+    const d = districtOf(st.L, h.i, h.j), b = h.t && st.built.get(h.t.world);
+    showTip(`cell <b>${h.i}, ${h.j}</b> · district ${d.I}, ${d.J}: ${d.kind.kind}<br>` +
+      (h.t ? `world <b>${h.t.world}</b>, D = ${h.t.D}${h.t.scale ? ', at ×2' : ''}<br>${turnName(h.t.turn)}<br>` +
+        (b ? `built: ${fmt(b.nodes)} nodes in ${b.ms} ms` : `click to build it${h.t.kind === 'scatter' || h.t.kind === 'math' ? ' (about a second)' : ''}`)
+        : 'a park: flat:8, four tiles of 256'), ev);
+  });
+  cv.addEventListener('pointerleave', () => { st.hover = null; hideTip(); draw(); });
+  cv.addEventListener('pointerup', ev => {
+    const d = drag; drag = null;
+    if (!d || d.moved) return;
+    const h = cellAt(ev);
+    if (!h || !h.t || st.built.has(h.t.world)) return;
+    const w = tiles.buildTile(h.t);
+    st.built.set(h.t.world, { nodes: w.store.size, ms: w.ms, ground: w.ground });
+    document.getElementById('vdEn').textContent =
+      `Built ${h.t.world} (D = ${h.t.D}) with tile-worlds' buildTile, the world workers' build: ${fmt(w.store.size)} nodes in ${w.ms} ms, its ground at y = ${w.ground}. ` +
+      `Every cell drawing ${h.t.world} draws this one store; ${st.built.size} world${st.built.size > 1 ? 's' : ''} built here so far.`;
+    draw();
+  });
+  document.getElementById('enSeed').onchange = e => { st.built.clear(); setSeed(Math.max(1, Math.min(65535, e.target.value | 0))); };
+  document.getElementById('enHome').onclick = () => { st.ci = 0; st.cj = 0; draw(); };
+  addEventListener('resize', () => view && draw());
+  document.getElementById('vdEn').textContent = 'Each cell is a whole world, 512 voxels on a side. A cell\'s world is a function of the seed and (i, j) alone, so the same seed makes the same universe whichever way you fly in.';
+  setSeed(1);
+});
+
 
 rebuildKit();
 </script>
