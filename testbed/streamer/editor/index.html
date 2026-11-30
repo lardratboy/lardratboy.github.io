@@ -28,6 +28,15 @@
   a second pass of lines (the cube's edges, the plane's rim) is depth-tested
   against the voxels. Frames are drawn only when something changed.
 
+  EMPTY SPACE IS SKIPPED (2026-11-29, docs/editor-speed.md). A frame cost its
+  empty space, not its voxels: a ray stepped a cell at a time, up to 771
+  steps at 256³ (18–24 ms a frame on a 2× display, more close up). The
+  march now asks the 16³ brick it is in (paint-core's occupancy, uploaded
+  as two R8 textures for the stroke's box), crosses it in one step when
+  empty, and otherwise asks the 4³ brick, exactly as paint-core's raycast
+  does. The bricks in the plane's layer aren't skipped while a ghost is
+  shown: the ghost is in the overlay, not the grid.
+
   THE SLICE PANEL is the plane as a 2D canvas, a pixel a cell, the layer
   below it in onion skin: the same tools paint in either view, through the
   same toolDown / toolMove / toolUp, in plane coordinates (u, v).
@@ -273,7 +282,7 @@ import {
   stampOf, createFootprint, strokeLine, constrain, shapeCells, floodCells,
   createStroke, applyCells, endStroke, createHistory, copySlice, clearSlice, planeOfFace,
   imageFlip, createBrush, placeHandle, brushCount, pickUp, brushStamp, flipX, flipY, rotate, stretch, halve, fitBrush,
-  brushToRGBA, brushFromRGBA, levelsOf, extrudeLayer, applyDeep,
+  brushToRGBA, brushFromRGBA, levelsOf, extrudeLayer, applyDeep, BRICK_SHIFTS,
 } from './paint-core.js';
 
 const $ = id => document.getElementById(id);
@@ -374,8 +383,10 @@ const FULL_VS = `#version 300 es
 out vec2 vNdc;
 void main(){ vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); vNdc = p; gl_Position = vec4(p, 0.0, 1.0); }`;
 const RAY_FS = `#version 300 es
+#define FS ${BRICK_SHIFTS[0]}
+#define CS ${BRICK_SHIFTS[1]}
 precision highp float; precision highp int; precision highp sampler3D; precision highp sampler2D;
-uniform sampler3D uVox;
+uniform sampler3D uVox, uOccF, uOccC;
 uniform sampler2D uOver;
 uniform mat4 uInvVP, uVP;
 uniform vec3 uEye;
@@ -448,8 +459,35 @@ void main(){
     int axis = tEnter > 0.0 ? (tEnter == t0.x ? 0 : tEnter == t0.y ? 1 : 2) : 1;
     ivec3 c = clamp(ivec3(floor(ro + rd * t)), ivec3(0), ivec3(uN - 1));
     vec3 tD = abs(inv), tN = (vec3(c) + vec3(greaterThan(rd, vec3(0.0))) - ro) * inv;
+    ivec3 obF = ivec3(-1), obC = ivec3(-1);
+    bool emF = false, emC = false;
     for (int i = 0; i < 1024; i++){
       if (i > 3 * uN + 3 || outside(c)) break;
+      /* paint-core's empty brick, asked of the 16³ level and then the 4³:
+         out by its exit face, the next cell carried on that axis and
+         clamped into the brick on the others. Not in the plane's layer of
+         bricks while a ghost is shown, since the ghost's cells are in the
+         overlay, not the grid. Each level's occupancy is read once a
+         brick, when the march enters it, not at every cell. */
+      ivec3 bC = c >> CS;
+      if (bC != obC){ obC = bC; emC = texelFetch(uOccC, bC, 0).r < 0.5 && !(uGhost == 1 && along(bC) == (uK >> CS)); }
+      int sh = CS;
+      if (!emC){
+        ivec3 bF = c >> FS;
+        if (bF != obF){ obF = bF; emF = texelFetch(uOccF, bF, 0).r < 0.5 && !(uGhost == 1 && along(bF) == (uK >> FS)); }
+        sh = emF ? FS : -1;
+      }
+      if (sh >= 0){
+        int hb = (1 << sh) >> 1;
+        ivec3 lo = (c >> sh) << sh;
+        vec3 tb = (vec3(lo + hb + hb * st) - ro) * inv;
+        axis = tb.x < tb.y ? (tb.x < tb.z ? 0 : 2) : (tb.y < tb.z ? 1 : 2);
+        t = axis == 0 ? tb.x : axis == 1 ? tb.y : tb.z;
+        ivec3 e = lo + hb + hb * st - ivec3(lessThan(st, ivec3(0))), f = clamp(ivec3(floor(ro + rd * t)), lo, lo + (2 * hb - 1));
+        c = axis == 0 ? ivec3(e.x, f.y, f.z) : axis == 1 ? ivec3(f.x, e.y, f.z) : ivec3(f.x, f.y, e.z);
+        tN = (vec3(c) + vec3(greaterThan(rd, vec3(0.0))) - ro) * inv;
+        continue;
+      }
       if (!hidden(c)){
         vec4 ov = overAt(c);
         bool paints = ov.a > 0.75;
@@ -542,15 +580,24 @@ gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
 gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
 gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
 gl.bindVertexArray(null);
-let lineCount = 0, voxTex = null, overTex = null, texN = 0;
+let lineCount = 0, voxTex = null, occTex = [], overTex = null, texN = 0;
 
 function makeTextures(N){
   if (voxTex) gl.deleteTexture(voxTex);
   if (overTex) gl.deleteTexture(overTex);
+  for (const t of occTex) gl.deleteTexture(t);
   voxTex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_3D, voxTex);
   gl.texStorage3D(gl.TEXTURE_3D, 1, gl.RGBA8, N, N, N);
   for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST]]) gl.texParameteri(gl.TEXTURE_3D, k, v);
+  // Each brick level's occupancy (paint-core's occ, a byte a brick, 255 when it has a voxel), which the march skips by.
+  occTex = BRICK_SHIFTS.map(shift => {
+    const t = gl.createTexture(), nb = N >> shift;
+    gl.bindTexture(gl.TEXTURE_3D, t);
+    gl.texStorage3D(gl.TEXTURE_3D, 1, gl.R8, nb, nb, nb);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST]]) gl.texParameteri(gl.TEXTURE_3D, k, v);
+    return t;
+  });
   overTex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, overTex);
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, N, N);
@@ -558,7 +605,9 @@ function makeTextures(N){
   texN = N;
 }
 /* The cells touched since the last frame, as one box: the grid's buffer
-   read as bytes, with the unpack skips pointing into it, so nothing is copied. */
+   read as bytes, with the unpack skips pointing into it, so nothing is
+   copied. Then the bricks that box touches, from paint-core's occ the same
+   way (writeCell keeps it, so it is never rebuilt here). */
 function upload(){
   const d = takeDirty(grid);
   if (!d) return;
@@ -568,6 +617,13 @@ function upload(){
   gl.pixelStorei(gl.UNPACK_ROW_LENGTH, N); gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, N);
   gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, d.lo[0]); gl.pixelStorei(gl.UNPACK_SKIP_ROWS, d.lo[1]); gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, d.lo[2]);
   gl.texSubImage3D(gl.TEXTURE_3D, 0, d.lo[0], d.lo[1], d.lo[2], d.hi[0] - d.lo[0], d.hi[1] - d.lo[1], d.hi[2] - d.lo[2], gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+  grid.levels.forEach((L, j) => {
+    const blo = d.lo.map(v => v >> L.shift), bhi = d.hi.map(v => (v - 1 >> L.shift) + 1);
+    gl.bindTexture(gl.TEXTURE_3D, occTex[j]);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, L.nb); gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, L.nb);
+    gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, blo[0]); gl.pixelStorei(gl.UNPACK_SKIP_ROWS, blo[1]); gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, blo[2]);
+    gl.texSubImage3D(gl.TEXTURE_3D, 0, blo[0], blo[1], blo[2], bhi[0] - blo[0], bhi[1] - blo[1], bhi[2] - blo[2], gl.RED, gl.UNSIGNED_BYTE, L.occ);
+  });
   for (const k of [gl.UNPACK_ROW_LENGTH, gl.UNPACK_IMAGE_HEIGHT, gl.UNPACK_SKIP_PIXELS, gl.UNPACK_SKIP_ROWS, gl.UNPACK_SKIP_IMAGES]) gl.pixelStorei(k, 0);
   sliceDirty = true;
   uploads++;
@@ -641,6 +697,8 @@ function render(){
   const u = RAY.u, eye = M.eye;
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_3D, voxTex); gl.uniform1i(u.uVox, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, overTex); gl.uniform1i(u.uOver, 1);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_3D, occTex[0]); gl.uniform1i(u.uOccF, 2);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_3D, occTex[1]); gl.uniform1i(u.uOccC, 3);
   gl.uniformMatrix4fv(u.uInvVP, false, Float32Array.from(M.inv));
   gl.uniformMatrix4fv(u.uVP, false, M.vp);
   gl.uniform3fv(u.uEye, eye);
@@ -671,29 +729,42 @@ let sliceDirty = true, sliceImg = null, big2d = false;
 const sliceCanvases = () => big2d ? [sliceCanvas, $('slice2')] : [sliceCanvas];
 const flipV = () => imageFlip(plane);
 const AXIS_NAME = ['x', 'y', 'z'];
+/* Every hover redraws it (the ghost is in it), so the loop allocates
+   nothing (2026-11-29, docs/editor-speed.md): a cell's index by strides
+   rather than planeIndex's array, and a solid cell with no ghost on it
+   written whole, since a cell's word is already its R, G, B, 255 bytes.
+   The blends are the same arithmetic as before, through the clamped bytes. */
 function drawSlice(){
   sliceDirty = false;
-  const N = grid.N;
-  if (!sliceImg || sliceImg.width !== N) sliceImg = new ImageData(N, N);
-  const px = sliceImg.data, below = { axis: plane.axis, k: plane.k - 1 }, flip = flipV();
-  for (let v = 0; v < N; v++) for (let u = 0; u < N; u++){
-    const row = flip ? N - 1 - v : v, o = 4 * (u + N * row), c = grid.cells[planeIndex(grid, plane, u, v)];
-    let r, g, b;
-    if (c){ [r, g, b] = rgbOf(c); }
-    else {
-      const ch = ((u >> 2) + (v >> 2)) & 1 ? 20 : 26;
-      r = ch; g = ch + 1; b = ch + 4;
-      if (state.onion && below.k >= 0){ const d = grid.cells[planeIndex(grid, below, u, v)]; if (d){ const q = rgbOf(d); r = r * 0.7 + q[0] * 0.3; g = g * 0.7 + q[1] * 0.3; b = b * 0.7 + q[2] * 0.3; } }
+  const N = grid.N, cells = grid.cells;
+  if (!sliceImg || sliceImg.width !== N){ sliceImg = new ImageData(N, N); sliceImg.u32 = new Uint32Array(sliceImg.data.buffer); }
+  const px = sliceImg.data, px32 = sliceImg.u32, flip = flipV(), gm = ghostMode();
+  const stride = [1, N, N * N], a = plane.axis, su = stride[U_AXIS[a]], sv = stride[V_AXIS[a]];
+  const base = plane.k * stride[a], onion = state.onion && plane.k > 0 ? -stride[a] : 0;
+  for (let v = 0; v < N; v++){
+    const row = flip ? N - 1 - v : v;
+    for (let u = 0, i = base + v * sv, o = N * row; u < N; u++, i += su, o++){
+      const c = cells[i], ov = overlay[u + N * v];
+      if (c && !ov){ px32[o] = c; continue; }
+      let r, g, b;
+      if (c){ r = c & 255; g = c >>> 8 & 255; b = c >>> 16 & 255; }
+      else {
+        const ch = ((u >> 2) + (v >> 2)) & 1 ? 20 : 26;
+        r = ch; g = ch + 1; b = ch + 4;
+        const d = onion ? cells[i + onion] : 0;
+        if (d){ r = r * 0.7 + (d & 255) * 0.3; g = g * 0.7 + (d >>> 8 & 255) * 0.3; b = b * 0.7 + (d >>> 16 & 255) * 0.3; }
+      }
+      if (ov && (gm !== 3 || c)){
+        const al = ov >>> 24, t = al === 128 ? 0.4 : 0.65;
+        const qr = al === 255 ? ov & 255 : al === 128 ? 255 : 12, qg = al === 255 ? ov >>> 8 & 255 : al === 128 ? 215 : 12, qb = al === 255 ? ov >>> 16 & 255 : al === 128 ? 90 : 16;
+        r = r * (1 - t) + qr * t; g = g * (1 - t) + qg * t; b = b * (1 - t) + qb * t;
+      }
+      const q = 4 * o;
+      px[q] = r; px[q + 1] = g; px[q + 2] = b; px[q + 3] = 255;
     }
-    const ov = overlay[u + N * v];
-    if (ov){
-      const a = ov >>> 24, q = a === 255 ? rgbOf(ov) : a === 128 ? [255, 215, 90] : [12, 12, 16], t = a === 128 ? 0.4 : 0.65;
-      if (ghostMode() !== 3 || c){ r = r * (1 - t) + q[0] * t; g = g * (1 - t) + q[1] * t; b = b * (1 - t) + q[2] * t; }
-    }
-    px[o] = r; px[o + 1] = g; px[o + 2] = b; px[o + 3] = 255;
   }
   const tmp = drawSlice.tmp ??= document.createElement('canvas');
-  tmp.width = N; tmp.height = N;
+  if (tmp.width !== N){ tmp.width = N; tmp.height = N; }
   tmp.getContext('2d').putImageData(sliceImg, 0, 0);
   for (const c of sliceCanvases()) drawSliceOn(c, tmp, flip);
   $('axU').textContent = `${AXIS_NAME[U_AXIS[plane.axis]]} →`;
@@ -1396,6 +1467,8 @@ window.__editor = {
   hash(){ let h = 0x811c9dc5; for (const c of grid.cells){ h = Math.imul(h ^ c, 16777619) >>> 0; } return h; },
   // What the CPU ray says is under a CSS point: the hit's cell, or null.
   cpuHit(px, py){ M = matrices(); const r = pointerRay(px, py), h = raycast(grid, r.o, r.d, state.cut ? hideFn() : null); return h ? h.cell : null; },
+  // The same, with the face it enters by: 'x,y,z/nx,ny,nz', or null (the bench's edge check).
+  cpuFace(px, py){ M = matrices(); const r = pointerRay(px, py), h = raycast(grid, r.o, r.d, state.cut ? hideFn() : null); return h ? `${h.cell}/${h.normal}` : null; },
 };
 </script>
 </body>

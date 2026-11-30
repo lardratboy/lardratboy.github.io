@@ -53,6 +53,24 @@
 
 export const SIZES = [32, 64, 128, 256];
 export const AIR = 0;
+/* BRICKS (2026-11-29, docs/editor-speed.md). The grid is also cut into
+   bricks at two sizes, 4³ and 16³ (BRICK_SHIFTS, fine first). Each level
+   keeps a count of every brick's solid cells (count, Uint16: at most 4,096)
+   and a byte that is 255 when the count isn't 0 (occ, the page's R8
+   texture as it stands), in g.levels. writeCell keeps both, so they are
+   never rebuilt but by recount. The ray crosses an empty brick in one step
+   instead of a cell at a time, which is what made a 256³ frame slow: a
+   ray through empty space was up to 771 cell steps, so a frame cost its
+   empty space, not its voxels (18.7 ms for an empty cube on a 2× display,
+   23.9 ms for scattered dots, M2 Max).
+   Two sizes because one doesn't serve both kinds of space (2× close up,
+   docs/editor-speed.md): 8³ alone crossed an empty cube in 4.4 ms where
+   4³ took 9.4, but on scattered dots (0.2% of cells) nearly every 8³
+   brick has a voxel, nothing is skipped and the frame was slower than no
+   skip at all (49 ms), where 4³ bricks are 12% occupied (23 ms). So the
+   ray asks the 16³ brick first, crosses it whole when it's empty, and
+   otherwise asks the 4³ brick it is in. */
+export const BRICK_SHIFTS = [2, 4];
 export const U_AXIS = [2, 0, 0], V_AXIS = [1, 2, 1];
 
 export const to6 = v => Math.min(63, Math.max(0, Math.round(v * 63 / 255)));
@@ -69,17 +87,35 @@ export const cellOfHex = h => { const n = parseInt(String(h).replace('#', ''), 1
 /* ---- the grid ------------------------------------------------------------------ */
 export function createGrid(N, cells = null){
   if (!SIZES.includes(N)) throw new Error(`createGrid: N must be one of ${SIZES.join(', ')}, not ${N}`);
-  const g = { N, cells: cells ?? new Uint32Array(N * N * N), count: 0, dirty: null };
+  const g = { N, cells: cells ?? new Uint32Array(N * N * N), count: 0, dirty: null,
+              levels: BRICK_SHIFTS.map(shift => { const nb = N >> shift; return { shift, nb, count: new Uint16Array(nb ** 3), occ: new Uint8Array(nb ** 3) }; }) };
   recount(g);
   markAll(g);
   return g;
 }
 export const indexOf = (N, x, y, z) => x + N * (y + N * z);
 export const inside = (N, x, y, z) => x >= 0 && y >= 0 && z >= 0 && x < N && y < N && z < N;
-export function recount(g){ let n = 0; for (const c of g.cells) if (c) n++; g.count = n; return n; }
+// The brick of a level holding cell (x, y, z): its index in the level's count and occ, x fastest like the cells.
+export const brickOf = (L, x, y, z) => (x >> L.shift) + L.nb * ((y >> L.shift) + L.nb * (z >> L.shift));
+// The count, and every brick's, from the cells (after cells were written other than by writeCell).
+export function recount(g){
+  const N = g.N, cells = g.cells, [F, C] = g.levels;
+  for (const L of g.levels) L.count.fill(0);
+  let n = 0;
+  for (let z = 0, i = 0; z < N; z++) for (let y = 0; y < N; y++){
+    const row = F.nb * ((y >> F.shift) + F.nb * (z >> F.shift));
+    for (let x = 0; x < N; x++, i++) if (cells[i]){ n++; F.count[row + (x >> F.shift)]++; }
+  }
+  // A coarse brick's count is the sum of the fine bricks inside it.
+  const r = C.shift - F.shift;
+  for (let z = 0, b = 0; z < F.nb; z++) for (let y = 0; y < F.nb; y++) for (let x = 0; x < F.nb; x++, b++)
+    C.count[(x >> r) + C.nb * ((y >> r) + C.nb * (z >> r))] += F.count[b];
+  for (const L of g.levels) for (let b = 0; b < L.occ.length; b++) L.occ[b] = L.count[b] ? 255 : 0;
+  g.count = n;
+  return n;
+}
 export function markAll(g){ g.dirty = { lo: [0, 0, 0], hi: [g.N, g.N, g.N] }; }
-function mark(g, i){
-  const N = g.N, x = i % N, y = (i / N | 0) % N, z = i / (N * N) | 0;
+function mark(g, x, y, z){
   if (!g.dirty){ g.dirty = { lo: [x, y, z], hi: [x + 1, y + 1, z + 1] }; return; }
   const { lo, hi } = g.dirty;
   if (x < lo[0]) lo[0] = x; if (y < lo[1]) lo[1] = y; if (z < lo[2]) lo[2] = z;
@@ -92,8 +128,17 @@ export function writeCell(g, i, v){
   const old = g.cells[i];
   if (old === v) return old;
   g.cells[i] = v;
-  g.count += (v ? 1 : 0) - (old ? 1 : 0);
-  mark(g, i);
+  const N = g.N, x = i % N, y = (i / N | 0) % N, z = i / (N * N) | 0;
+  if (!old !== !v){
+    // A voxel made or taken away: its bricks' counts, and occ where a count leaves or reaches 0.
+    g.count += v ? 1 : -1;
+    for (const L of g.levels){
+      const b = brickOf(L, x, y, z);
+      if (v){ if (L.count[b]++ === 0) L.occ[b] = 255; }
+      else if (--L.count[b] === 0) L.occ[b] = 0;
+    }
+  }
+  mark(g, x, y, z);
   return old;
 }
 export const cellAt = (g, x, y, z) => inside(g.N, x, y, z) ? g.cells[indexOf(g.N, x, y, z)] : AIR;
@@ -131,8 +176,22 @@ export const hiddenBy = (plane, side, p) => (p[plane.axis] - plane.k) * side > 0
 
 /* A ray through the grid, Amanatides & Woo: the first solid cell that isn't
    `hidden` (a predicate on [x, y, z], or null), as { cell, normal, t }
-   (normal the face it came in by, pointing out at the eye), or null. */
-export function raycast(g, o, d, hidden = null){
+   (normal the face it came in by, pointing out at the eye), or null.
+   `stats`, when given, gets the number of steps taken (the tests' check
+   that empty bricks are skipped).
+
+   AN EMPTY BRICK IS ONE STEP (2026-11-29). The coarse brick is asked
+   first, then (when it has a voxel) the fine one. In a brick whose occ is
+   0 the ray leaves by the brick's exit face, found as the cube's entry is (the
+   least of the three faces' t, in the cell step's tie order). The next
+   cell is carried as an integer on the exit axis (one past the brick's
+   face) and clamped into the brick on the other two, as the entry cell is
+   clamped into the cube. Re-deriving every axis from floor(o + t·d) would
+   be the trap docs/tracer-cell-carry.md describes: at a face the rounding
+   can land back in the brick just left, and the ray stalls. The shader's
+   march (index.html, RAY_FS) is this, line for line, and the browser test
+   holds the two together pixel by pixel. */
+export function raycast(g, o, d, hidden = null, stats = null){
   const N = g.N;
   let t0 = 0, t1 = Infinity, axis0 = -1;
   for (let a = 0; a < 3; a++){
@@ -153,12 +212,26 @@ export function raycast(g, o, d, hidden = null){
     tDelta[a] = step[a] ? Math.abs(1 / d[a]) : Infinity;
     tNext[a] = step[a] ? ((c[a] + (step[a] > 0 ? 1 : 0)) - o[a]) / d[a] : Infinity;
   }
-  let axis = axis0, t = t0;
-  for (let n = 0; n < 3 * N + 3; n++){
-    if (!inside(N, c[0], c[1], c[2])) return null;
+  let axis = axis0, t = t0, n = 0;
+  for (; n < 3 * N + 3; n++){
+    if (!inside(N, c[0], c[1], c[2])){ if (stats) stats.steps = n; return null; }
+    const L = g.levels[1].occ[brickOf(g.levels[1], c[0], c[1], c[2])] ? g.levels[0] : g.levels[1];
+    if (!L.occ[brickOf(L, c[0], c[1], c[2])]){
+      // An empty brick: out by its exit face, the next cell carried on that axis and clamped into the brick on the others.
+      const size = 1 << L.shift, hb = size >> 1, lo = c.map(v => v >> L.shift << L.shift);
+      const tb = [0, 1, 2].map(a => step[a] ? (lo[a] + hb + hb * step[a] - o[a]) / d[a] : Infinity);
+      axis = tb[0] < tb[1] ? (tb[0] < tb[2] ? 0 : 2) : (tb[1] < tb[2] ? 1 : 2);
+      t = tb[axis];
+      for (let a = 0; a < 3; a++){
+        c[a] = a === axis ? lo[a] + hb + hb * step[a] - (step[a] < 0 ? 1 : 0) : Math.max(lo[a], Math.min(lo[a] + size - 1, Math.floor(o[a] + d[a] * t)));
+        tNext[a] = step[a] ? ((c[a] + (step[a] > 0 ? 1 : 0)) - o[a]) / d[a] : Infinity;
+      }
+      continue;
+    }
     if (g.cells[indexOf(N, c[0], c[1], c[2])] && !(hidden && hidden(c))){
       const normal = [0, 0, 0];
       if (axis >= 0) normal[axis] = -step[axis];
+      if (stats) stats.steps = n;
       return { cell: c.slice(), normal, t };
     }
     axis = tNext[0] < tNext[1] ? (tNext[0] < tNext[2] ? 0 : 2) : (tNext[1] < tNext[2] ? 1 : 2);
@@ -166,6 +239,7 @@ export function raycast(g, o, d, hidden = null){
     tNext[axis] += tDelta[axis];
     c[axis] += step[axis];
   }
+  if (stats) stats.steps = n;
   return null;
 }
 
