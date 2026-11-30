@@ -214,7 +214,8 @@ export function landscapeMesh(desc){
   const terrain=desc.step>1?mergeFaces(quads):quads;
   return packQuads(desc.pieces?terrain.concat(mergeFaces(desc.pieces.quads)):terrain);
 }
-export function detailedMesh(tile,neighbors) {
+export function detailedMesh(tile,neighbors,rootLevel=7) {
+  const side=1<<rootLevel;
   const quads=[];
   function between(a,ar,b,br,l,axis,x,y,z) {
     if(ar===br && ar<=0)return;
@@ -243,10 +244,10 @@ export function detailedMesh(tile,neighbors) {
   }
   // Boundary ownership stays with the tile containing the visible material.
   function edge(other,r,axis,sign,k,neighborRoot=k){
-    const start=quads.length, off=[0,k*TILE,0];off[axis]+=sign*TILE;
+    const start=quads.length, off=[0,k*side,0];off[axis]+=sign*side;
     const neighborRef=other?.color[neighborRoot]??0, n=other??tile;
-    if(sign)between(tile,r,n,neighborRef,7,axis,...off);
-    else between(n,neighborRef,tile,r,7,axis,...off);
+    if(sign)between(tile,r,n,neighborRef,rootLevel,axis,...off);
+    else between(n,neighborRef,tile,r,rootLevel,axis,...off);
     let write=start;
     for(let i=start;i<quads.length;i+=7)if((quads[i+5]&1)===sign){
       for(let j=0;j<7;j++)quads[write++]=quads[i+j];
@@ -254,8 +255,8 @@ export function detailedMesh(tile,neighbors) {
     quads.length=write;
   }
   tile.color.forEach((r,k)=>{
-    internal(r,7,0,k*TILE,0);
-    if(k+1<tile.color.length)between(tile,r,tile,tile.color[k+1],7,1,0,(k+1)*TILE,0);
+    internal(r,rootLevel,0,k*side,0);
+    if(k+1<tile.color.length)between(tile,r,tile,tile.color[k+1],rootLevel,1,0,(k+1)*side,0);
     else edge(neighbors[5],r,1,1,k,0);
     if(k===0)edge(neighbors[4],r,1,0,k,tile.color.length-1);
     edge(neighbors[0],r,0,0,k);edge(neighbors[1],r,0,1,k);

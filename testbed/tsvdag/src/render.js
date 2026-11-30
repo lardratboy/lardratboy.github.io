@@ -2,6 +2,7 @@ import {materials,TILE_HEIGHT,SCALE,TILE,isWater} from './terrain.js';
 import {lodLevels} from './grid.js';
 import {RUBBLE_STRIDE} from './destruction.js';
 import {WILDLIFE_STRIDE} from './wildlife-models.js';
+import {SPECIMEN_SIDE,specimenModel} from './specimens.js';
 const WALK_FOV=2*Math.atan(1/1.52), RUN_FOV_BOOST=3*Math.PI/180;
 const vertex=`#version 300 es
 precision highp float;
@@ -15,6 +16,8 @@ uniform vec3 tile;
 uniform vec3 eye, forward, right, up, shadowCenter;
 uniform vec2 projection;
 uniform float viewDistanceScale;
+uniform vec4 specimenPose;
+uniform float specimenScale;
 uniform bool depthOnly;
 uniform bool airborne;
 out vec3 pos;
@@ -28,9 +31,9 @@ vec3 sunCoord(vec3 p){
  vec3 dir=normalize(light), horizontal=normalize(cross(vec3(0,1,0),dir)), vertical=cross(dir,horizontal);
  vec3 d=p-shadowCenter;return vec3(dot(d,horizontal)/47.,dot(d,vertical)/47.,-dot(d,dir)/70.);
 }
-vec3 rotateVoxel(vec3 v){
- vec3 t=2.*cross(orientation.xyz,v);
- return v+orientation.w*t+cross(orientation.xyz,t);
+vec3 rotateVoxel(vec3 v,vec4 pose){
+ vec3 t=2.*cross(pose.xyz,v);
+ return v+pose.w*t+cross(pose.xyz,t);
 }
 void main(){
  int corner=gl_VertexID%3;
@@ -46,10 +49,15 @@ void main(){
  normal=(axis==0?vec3(1,0,0):axis==1?vec3(0,1,0):vec3(0,0,1))*(f%2==0?-1.:1.);
  if(airborne){
    if(f%2==1)offset+=normal;
-   offset=rotateVoxel((offset-.5)*(spark==1?vec3(attr.x):boxSize));
-   normal=rotateVoxel(normal);
+   offset=rotateVoxel((offset-.5)*(spark==1?vec3(attr.x):boxSize),orientation);
+   normal=rotateVoxel(normal,orientation);
  }
- pos=(origin+offset)/8.+tile;
+ vec3 point=origin+offset;
+ if(specimenScale>0.){
+   point=rotateVoxel((point-vec3(${SPECIMEN_SIDE/2}.))*specimenScale,specimenPose);
+   normal=rotateVoxel(normal,specimenPose);
+ }
+ pos=point/8.+tile;
  if(depthOnly){gl_Position=vec4(sunCoord(pos),1);return;}
  vec3 d=pos-eye;float z=dot(d,forward);
  float farPlane=160.04*viewDistanceScale, nearPlane=.04;
@@ -74,6 +82,7 @@ uniform highp sampler2DShadow shadows;
 uniform bool depthOnly,waterDepth,underwater;
 uniform float time;
 uniform float viewDistanceScale;
+uniform float specimenScale;
 out vec4 color;
 float hash(vec3 p){p=fract(p*.1031);p+=dot(p,p.yzx+33.33);return fract((p.x+p.y)*p.z);}
 const vec3 sun=vec3(-.55,.78,-.30);
@@ -128,6 +137,7 @@ void main(){
  vec3 lighting=vec3(.68,.75,.80)+nd*sh*vec3(.43,.35,.225);
  lighting*=.92+.08*normal.y;
  vec3 result=(base+variation)*lighting;
+ if(specimenScale>0.)result=mix(result,base*1.06,.54);
  float alpha=1.;
  if(material==7){
    vec2 w=floor(pos.xz*8.)/8.;float rip=sin(w.y*4.+sin(w.x*1.6+time*.54)+time*.85);
@@ -219,6 +229,7 @@ export class Renderer {
     if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Shadow buffer unavailable');
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     this.wireframe=false;this.showLod=false;this.viewDistanceScale=1;this.shadowPos=[1e6,0,0];this.dirty=true;
+    this.specimenMeshes=new Map();
     const body=[[0,3,0],[2,3,12],[3,4,24]];
     this.rubble=this.instanceBatch(RUBBLE_STRIDE*4,gl.FLOAT,body);
     this.wildlife=this.instanceBatch(WILDLIFE_STRIDE*4,gl.FLOAT,[...body,[4,3,40]]);
@@ -235,16 +246,38 @@ export class Renderer {
     gl.bindVertexArray(null);
     return {vao,buf};
   }
-  upload(arr){
+  upload(arr,castsShadow=true){
     const gl=this.gl,buf=gl.createBuffer(),count=arr.length/8,{mesh,solid}=partitionWater(arr);
     gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,mesh,gl.STATIC_DRAW);
     const layout=[[0,3,0],[1,2,6],[2,3,10]];
     const vao=solid?this.instanceBatch(16,gl.UNSIGNED_SHORT,layout,buf).vao:null;
     const waterVao=solid<count?this.instanceBatch(16,gl.UNSIGNED_SHORT,layout,buf,solid*16).vao:null;
-    this.dirty=true;return {vao,waterVao,buf,solid,count,byteLength:arr.byteLength};
+    this.dirty||=castsShadow;return {vao,waterVao,buf,solid,count,byteLength:arr.byteLength};
   }
   free(m){this.gl.deleteVertexArray(m.vao);this.gl.deleteVertexArray(m.waterVao);this.gl.deleteBuffer(m.buf);}
-  draw(tiles,cam,time,selection,rubble=null,wildlife=null){
+  drawSpecimens(items,eye,forward,time,now){
+    const gl=this.gl,loc=this.world.u,ids=new Set(items.map(item=>item.id));
+    for(const [id,mesh] of this.specimenMeshes)if(!ids.has(id)){
+      this.free(mesh);this.specimenMeshes.delete(id);
+    }
+    gl.uniform1i(loc.showLod,0);
+    for(const item of items){
+      const {id,x,y,z,seed,expires}=item;
+      if((x-eye[0])*forward[0]+(y-eye[1])*forward[1]+(z-eye[2])*forward[2]<-1.1)continue;
+      let mesh=this.specimenMeshes.get(id);
+      if(!mesh){mesh=this.upload(specimenModel(seed).mesh,false);this.specimenMeshes.set(id,mesh);}
+      if(!mesh.solid)continue;
+      const spin=(time*.82+(seed%31))*.5,tilt=.11+.06*Math.sin(time*1.3+seed%29);
+      const a=Math.sin(spin),b=Math.cos(spin),s=Math.sin(tilt),c=Math.cos(tilt);
+      const fade=Math.max(.03,Math.min(1,(expires-now)/3));
+      gl.uniform3f(loc.tile,x,y+.12*Math.sin(time*2.3+seed%17),z);
+      gl.uniform4f(loc.specimenPose,b*s,a*c,-a*s,b*c);
+      gl.uniform1f(loc.specimenScale,1.27*fade);
+      gl.bindVertexArray(mesh.vao);gl.drawArraysInstanced(gl.TRIANGLES,0,6,mesh.solid);
+    }
+    gl.uniform1f(loc.specimenScale,0);
+  }
+  draw(tiles,cam,time,selection,rubble=null,wildlife=null,pickups=[],now=0){
     const gl=this.gl,c=gl.canvas,dpr=Math.min(devicePixelRatio,1.6),w=Math.round(c.clientWidth*dpr),h=Math.round(c.clientHeight*dpr);
     if(c.width!==w||c.height!==h){c.width=w;c.height=h;}
     const {yaw,pitch,eye,runView=0,underwater=false}=cam,cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
@@ -297,6 +330,7 @@ export class Renderer {
     };
     bodies(wildlife,this.wildlife,WILDLIFE_STRIDE);
     bodies(rubble,this.rubble,RUBBLE_STRIDE);
+    if(pickups.length||this.specimenMeshes.size)this.drawSpecimens(pickups,eye,f,time,now);
     if(water.length){
       // Select just the nearest water interface against the opaque scene.
       // This also exposes the underside when the player is swimming.

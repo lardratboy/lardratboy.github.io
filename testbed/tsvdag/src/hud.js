@@ -7,6 +7,7 @@ const lodStatsRows=new Map();
 const icons={
  pin:'<path d="M12 21s7-7 7-12a7 7 0 0 0-14 0c0 5 7 12 7 12z"/><circle cx="12" cy="9" r="2"/>',
  flight:'<path d="m3 13 18-9-6 16-3-6-9-1zM12 14l9-10"/>',
+ bag:'<rect x="5" y="6" width="14" height="15" rx="3"/><path d="M9 6V4h6v2M5 12h14m-9 4h4"/>',
  walk:'<circle cx="14" cy="4" r="2"/><path d="m7 12 4-5 4 2 3 4m-6-5-2 7 5 3 1 4m-6-7-4 7"/>',
  key:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M5 9h1m3 0h1m3 0h1m3 0h1M5 12h1m3 0h1m3 0h1m3 0h1m-11 4h9"/>',
  leftmouse:'<rect x="5" y="2" width="14" height="20" rx="6"/><path d="M12 2v9H5"/><path fill="currentColor" d="M6 10V7a5 5 0 0 1 5-4v7z"/>',
@@ -38,7 +39,7 @@ export function initHud(onSelect){
     btn.className='slot';btn.title=(i+1)+' · '+materials[m][0];btn.setAttribute('aria-label',materials[m][0]);
     label.textContent=i+1;cube(c,m);btn.append(label,c);btn.onclick=()=>onSelect(i);$('hotbar').append(btn);
   });
-  const controls=[['Look around','Click world','Mouse'],['Move','W','A','S','D'],['Jump / fly up','Space'],['Hold to run / fly down','Shift'],['Toggle walking / flight','F'],['Remove / place','Left / right click'],['Shatter aimed voxels','G'],['Paint surface','P'],['Material / brush size','1–8','B'],['Undo / redo','Z','Y'],['Toggle scene wireframe','V'],['Color tiles by LOD','L'],['Stats and draw distance','F3'],['Release mouse','Esc']];
+  const controls=[['Look around','Click world','Mouse'],['Move','W','A','S','D'],['Jump / fly up','Space'],['Hold to run / fly down','Shift'],['Toggle walking / flight','F'],['Remove / place','Left / right click'],['Shatter aimed voxels','G'],['Paint surface','P'],['Material / brush size','1–8','B'],['Undo / redo','Z','Y'],['Open backpack','I'],['Toggle scene wireframe','V'],['Color tiles by LOD','L'],['Stats and draw distance','F3'],['Release mouse','Esc']];
   for(const [label,...keys] of controls){
     const r=document.createElement('div');r.className='guide-row';r.innerHTML='<span>'+label+'</span><div>'+keys.map(k=>'<kbd>'+k+'</kbd>').join('')+'</div>';$('guideRows').append(r);
   }

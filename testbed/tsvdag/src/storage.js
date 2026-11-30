@@ -3,6 +3,26 @@ const generationKey='reset-generation';
 
 export class WorldResetError extends Error {}
 
+export async function openBackpack(){
+  const db=await new Promise((resolve,reject)=>{
+    const request=indexedDB.open('timberfield-backpack',1);
+    request.onupgradeneeded=()=>request.result.createObjectStore('specimens',{keyPath:'id'});
+    request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+  });
+  const items=await new Promise((resolve,reject)=>{
+    const request=db.transaction('specimens').objectStore('specimens').getAll();
+    request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+  });
+  return {items,save(item){
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('specimens','readwrite'),store=tx.objectStore('specimens');
+      const existing=store.get(item.id);
+      existing.onsuccess=()=>{if(!existing.result)store.put(item);};
+      tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+    });
+  }};
+}
+
 // One transaction covers every tile touched by a brush stroke. Saving reads and
 // updates only those tile records, including when two tabs edit disjoint voxels.
 export async function openWorld(){

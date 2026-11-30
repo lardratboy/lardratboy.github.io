@@ -6,9 +6,12 @@ import {inventory,materials,isWater,SCALE} from './terrain.js';
 import {move,pick,overlaps,smoothEye} from './movement.js';
 import {$,initHud,selectHud,icon,navHud,statsHud,notice} from './hud.js';
 
-import {openWorld,PatchCache,WorldResetError} from './storage.js';
+import {openWorld,openBackpack,PatchCache,WorldResetError} from './storage.js';
 import {createDestruction} from './destruction.js';
 import {createWildlife} from './wildlife.js';
+import {createPickups} from './pickups.js';
+import {specimenRecipe} from './specimens.js';
+import {initBackpack} from './backpack.js';
 
 async function start(){
   const canvas=$('world'), renderer=new Renderer(canvas);
@@ -18,8 +21,9 @@ async function start(){
   const workers=Array.from({length:Math.min(2,Math.max(1,(navigator.hardwareConcurrency||4)-1))},()=>new Worker(new URL('./worker.js',import.meta.url),{type:'module'}));
   let tint=null,selected=0,brush=1,hit=null,drag=null,held=null,repeatAt=0;
   let captured=false,frame=0,last=performance.now(),hudAt=0,frames=0,fps=0,lastFps=last;
-  let store;
-  try{store=await openWorld();}catch{notice('Storage unavailable · edits will last this session');}
+  const [worldStorage,bagStorage]=await Promise.allSettled([openWorld(),openBackpack()]);
+  const store=worldStorage.value,bagStore=bagStorage.value;
+  if(!store)notice('Storage unavailable · edits will last this session');
   const edits=new PatchCache(store);
   const oreNames=['','Copper ore','Iron ore','Gold ore'];
   const stream=createStream(cam,renderer,workers,edits,fail,error=>notice(error instanceof WorldResetError
@@ -33,6 +37,15 @@ async function start(){
   });
   const read=(x,y,z)=>destruction.rubbleAt(x,y,z)??stream.read(x,y,z);
   const wildlife=createWildlife(read);
+  const collected=new Map(bagStore?.items.map(item=>[item.id,item]));
+  const backpack=initBackpack(collected);
+  backpack.updateCount();
+  const pickups=createPickups(read,collected,item=>{
+    backpack.updateCount();
+    const name=specimenRecipe(item.seed).name;
+    notice(bagStore?`Collected ${name}`:`Collected ${name} · this session`);
+    bagStore?.save(item).catch(()=>notice('Backpack storage unavailable · specimen kept for this session'));
+  });
   const debug=$('debug'), distanceSelect=$('drawDistance');
   const distanceKey='timberfield.drawDistance';
   let distance=horizontalRadius;
@@ -106,6 +119,12 @@ async function start(){
   function help(){if(guide.open){guide.close();return;}document.exitPointerLock?.();keys.clear();held=null;guide.showModal();}
   $('mode').onclick=toggleMode;$('brush').onclick=cycleBrush;$('help').onclick=help;$('closeHelp').onclick=help;$('resume').onclick=help;
   guide.addEventListener('close',()=>canvas.focus());
+  function toggleBackpack(){
+    if(backpack.dialog.open){backpack.dialog.close();return;}
+    document.exitPointerLock?.();keys.clear();held=null;drag=null;backpack.open();
+  }
+  $('openBackpack').onclick=toggleBackpack;
+  backpack.dialog.addEventListener('close',()=>canvas.focus());
   const resetDialog=$('resetWorld'),resetButton=$('confirmReset'),cancelReset=$('cancelReset'),resetError=$('resetError');
   let resetting=false;
   if(!store)$('resetCopy').textContent='Discard this session’s edits and return to spawn. Saved edits are currently inaccessible.';
@@ -132,6 +151,8 @@ async function start(){
     if(resetDialog.open)return;
     if(guide.open){if(e.code==='KeyK'){e.preventDefault();guide.close();}return;}
     if(e.metaKey||e.ctrlKey||e.altKey)return;
+    if(e.code==='KeyI'&&!e.repeat){e.preventDefault();toggleBackpack();return;}
+    if(backpack.dialog.open)return;
     if(e.code==='F3'){
       e.preventDefault();if(e.repeat)return;
       debug.hidden=!debug.hidden;
@@ -190,8 +211,9 @@ async function start(){
   }
   function tick(now){
     const dt=Math.min(.04,(now-last)/1000);last=now;frames++;
+    const inMenu=guide.open||backpack.dialog.open;
     let running=false;
-    if(!guide.open){
+    if(!inMenu){
       if(keys.has('ArrowLeft'))cam.yaw-=dt*1.7;if(keys.has('ArrowRight'))cam.yaw+=dt*1.7;
       if(keys.has('ArrowUp'))look(0,-dt*600);if(keys.has('ArrowDown'))look(0,dt*600);
       if(keys.size||!cam.fly)running=move(cam,keys,dt,read);
@@ -201,13 +223,14 @@ async function start(){
     if(!resetting)destruction.step(dt);
     viewEye=smoothEye(cam.eye,viewEye,dt,read);
     wildlife.step(dt,cam.eye);
+    const worldTime=Date.now()/1000,present=pickups.step(cam.eye,worldTime,!inMenu&&!resetting);
     runView+=(Number(running)-runView)*(1-Math.exp(-12*dt));
-    if(!guide.open&&held&&now>=repeatAt){action(held);repeatAt=now+150;}
+    if(!inMenu&&held&&now>=repeatAt){action(held);repeatAt=now+150;}
     hit=pick(viewEye,direction(),read);
     const selection=hit?{origin:hit.cell.map(v=>Math.floor(v/brush)*brush),size:brush}:null;
     const underwater=isWater(read(...viewEye.map(v=>Math.floor(v*SCALE))));
     drawOutline(renderer.draw(tiles,{eye:viewEye,yaw:cam.yaw,pitch:cam.pitch,runView,underwater},
-      now/1000,selection,destruction.instances(),wildlife.instances(viewEye)));
+      now/1000,selection,destruction.instances(),wildlife.instances(viewEye),present,worldTime));
     if(now>hudAt){
       hudAt=now+110;navHud(cam);
       const oreName=oreNames[(hit?.material??0)>>>29],oreLabel=$('oreTarget');
