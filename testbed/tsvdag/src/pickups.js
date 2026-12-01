@@ -1,6 +1,7 @@
 import {column,SEA,SCALE,TILE,isWater} from './terrain.js';
 import {EYE} from './movement.js';
 import {specimenHash} from './specimens.js';
+import {growScale} from './appearance.js';
 
 const WIDTH=TILE/SCALE, PERIOD=96, REACH=1.65, HOVER=1.20;
 const at=(read,x,y,z)=>read(Math.floor(x*SCALE),Math.floor(y*SCALE),Math.floor(z*SCALE));
@@ -11,6 +12,11 @@ export function specimenSlot(tx,tz,now){
   const seed=specimenHash(cell,cycle),starter=tx===0&&tz===1;
   const expires=born+(starter?PERIOD-7:61+seed%21);
   return {id:`${tx},${tz},${cycle}`,seed,born,expires};
+}
+
+export function pickupScale(item,now){
+  const fade=Math.max(0,Math.min(1,(item.expires-now)/3));
+  return growScale(now-item.appearedAt)*fade;
 }
 
 function validSite(read,x,z,height){
@@ -59,7 +65,7 @@ export function createPickups(read,collected,onCollect){
         if(item&&validSite(read,item.x,item.z,item.y-HOVER))active.push(item);
         else{
           const spot=locate(read,tx,tz,slot.seed);
-          if(spot)active.push({...slot,...spot});
+          if(spot)active.push({...slot,...spot,appearedAt:now});
         }
       }
     }

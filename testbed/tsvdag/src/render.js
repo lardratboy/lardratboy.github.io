@@ -3,6 +3,7 @@ import {lodLevels} from './grid.js';
 import {RUBBLE_STRIDE} from './destruction.js';
 import {WILDLIFE_STRIDE} from './wildlife-models.js';
 import {SPECIMEN_SIDE,specimenModel} from './specimens.js';
+import {pickupScale} from './pickups.js';
 const WALK_FOV=2*Math.atan(1/1.52), RUN_FOV_BOOST=3*Math.PI/180;
 const vertex=`#version 300 es
 precision highp float;
@@ -262,17 +263,17 @@ export class Renderer {
     }
     gl.uniform1i(loc.showLod,0);
     for(const item of items){
-      const {id,x,y,z,seed,expires}=item;
+      const {id,x,y,z,seed}=item,scale=pickupScale(item,now);
+      if(scale<=0)continue;
       if((x-eye[0])*forward[0]+(y-eye[1])*forward[1]+(z-eye[2])*forward[2]<-1.1)continue;
       let mesh=this.specimenMeshes.get(id);
       if(!mesh){mesh=this.upload(specimenModel(seed).mesh,false);this.specimenMeshes.set(id,mesh);}
       if(!mesh.solid)continue;
       const spin=(time*.82+(seed%31))*.5,tilt=.11+.06*Math.sin(time*1.3+seed%29);
       const a=Math.sin(spin),b=Math.cos(spin),s=Math.sin(tilt),c=Math.cos(tilt);
-      const fade=Math.max(.03,Math.min(1,(expires-now)/3));
       gl.uniform3f(loc.tile,x,y+.12*Math.sin(time*2.3+seed%17),z);
       gl.uniform4f(loc.specimenPose,b*s,a*c,-a*s,b*c);
-      gl.uniform1f(loc.specimenScale,1.27*fade);
+      gl.uniform1f(loc.specimenScale,1.27*scale);
       gl.bindVertexArray(mesh.vao);gl.drawArraysInstanced(gl.TRIANGLES,0,6,mesh.solid);
     }
     gl.uniform1f(loc.specimenScale,0);

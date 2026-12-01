@@ -76,9 +76,9 @@ function bird(box,variant,phase){
 
 const models={deer,hare,fish,bird};
 
-export function writeAnimal(buffer,i,animal,x,y,z,yaw,phase){
+export function writeAnimal(buffer,i,animal,x,y,z,yaw,phase,appearance=1){
   const s=Math.sin(yaw),c=Math.cos(yaw),sy=Math.sin(yaw/2),cy=Math.cos(yaw/2);
-  const scale=animal.scale*SCALE;
+  const scale=animal.scale*SCALE*appearance;
   models[animal.kind](function box(a,b,d,w,h,l,rgb,axis,angle,px,py,pz){
     let qx=0,qy=0,qz=0,qw=1;
     if(angle){

@@ -230,7 +230,7 @@ async function start(){
     const selection=hit?{origin:hit.cell.map(v=>Math.floor(v/brush)*brush),size:brush}:null;
     const underwater=isWater(read(...viewEye.map(v=>Math.floor(v*SCALE))));
     drawOutline(renderer.draw(tiles,{eye:viewEye,yaw:cam.yaw,pitch:cam.pitch,runView,underwater},
-      now/1000,selection,destruction.instances(),wildlife.instances(viewEye),present,worldTime));
+      now/1000,selection,destruction.instances(),wildlife.instances(),present,worldTime));
     if(now>hudAt){
       hudAt=now+110;navHud(cam);
       const oreName=oreNames[(hit?.material??0)>>>29],oreLabel=$('oreTarget');
