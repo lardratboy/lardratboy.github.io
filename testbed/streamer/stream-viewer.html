@@ -265,6 +265,7 @@ drop .vdag files anywhere to open them</pre></section>
 ?world=dungeon:&lt;seed&gt;&amp;dungeon=D,floors
 ?world=city:&lt;seed&gt;&amp;depth=9..13
 ?world=math:&lt;seed&gt;&amp;depth=9..12&amp;math=repeat,rMin,rMax   (repeat 1, 2 or 4)
+?world=grammar:flake|frame|frame10|sponge56|twist&amp;depth=8..20   (even D but the flake's)
 ?world=universe:&lt;seed&gt;   kits, cities and the scatter on one plane   ?tint=0 no tint far off
 ?hud=1 opens with the panels   ?wire=1 with the wireframe   ?walk=1 walking
 ?quiet draws once converged   ?selftest runs streamSelftest()
@@ -365,12 +366,13 @@ import { caveDesc } from './cave-core.js';
 import { clayDesc, clayFromParam, clayParam, buildClay, clayPlace, CLAY_LIMITS, CLAY_DEFAULTS, GROUND_DEPTH } from './clay-core.js';
 import { mathDesc, mathFromParam, mathParam, mathInfo, MATH_FAMILIES, MATH_SHAPES, MATH_DEFAULTS, TABLE_WORDS as TABLE_WORDS_MATH } from './math-core.js';
 import { dungeonDesc, dungeonFromParam, dungeonParam, dungeonPlan, buildDungeon, dungeonGround, planFromTable, secretDoors, DUNGEON_LIMITS, CELL as DUNGEON_CELL } from './dungeon-core.js';
+import { GRAMMAR_WORLDS, GRAMMAR_D, grammarByName, grammarDepths, grammarDesc, buildGrammar } from './grammar-core.js';
 import { buildCity, cityPlan, cityDesc, cityGround, TYPE_NAMES as CITY_TYPES, TOWER_NAMES as CITY_TOWERS, DISTRICT_NAMES as CITY_DISTRICTS } from './city-core.js';
 import { createUniverse, planeOf, flatGround, flatKey, flatDesc, toLocal, dirToLocal, boxToUniverse, turnMatrix, instanceAt, demoUniverse, tintOf, tintAt, universeWorld, universeHoles,
          endlessOf, endlessWindow, recentre, cellAt, cellOf, districtOf, worldsToDrop, ENDLESS, ENDLESS_KINDS } from './universe-core.js';
 import { tileGrounds, buildTile } from './tile-worlds.js';
 import { TileBuilder } from './endless-build.js';
-import { createWalker, stepWalk, walkerEye, wishOf, lookBy, openWorld, withHoles, inside as walkerInside, settle as settleWalker, WALK } from './walk-core.js';
+import { createWalker, stepWalk, walkerEye, wishOf, lookBy, openWorld, withHoles, inside as walkerInside, settle as settleWalker, drop as dropWalker, WALK } from './walk-core.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('gl');
@@ -1655,6 +1657,8 @@ const catalogue = () => {
   out.push({ id: 'dungeon:' + state.dungeon.seed, label: 'dungeon: floors of rooms, halls and stairs', group: 'built (wave function collapse)' });
   out.push({ id: isCity(state.world) ? state.world : 'city:1', label: 'city: districts, towers, rooms to walk into, parks', group: 'built (districts and lots)' });
   out.push({ id: isMath(state.world) ? state.world : 'math:1', label: 'math: famous surfaces and solids on hills', group: 'mathematics' });
+  // Grammars (docs/cyclicworld.md step 2): rules that make copies of themselves, a world each.
+  for (const g of GRAMMAR_WORLDS) out.push({ id: 'grammar:' + g.name, label: g.label, group: 'grammars (rules repeated at every scale)' });
   out.push({ id: 'clay', label: 'clay, flat ground or empty', group: 'to sculpt' });
   out.push({ id: isUniverse(state.world) ? state.world : 'universe:1', label: `universe: kits, cities and the scatter on one plane${state.uniFiles.length ? ` (+${state.uniFiles.length} from the shelf)` : ''}`, group: 'universe' });
   out.push({ id: isEndless(state.world) ? state.world : 'endless:1', label: `endless: districts of worlds, built as you fly${state.uniFiles.length ? ` (+${state.uniFiles.length} from the shelf)` : ''}`, group: 'universe' });
@@ -1797,6 +1801,8 @@ const isKit = id => id.startsWith('kit:'), isCaves = id => /^caves:\d+$/.test(id
 const isDungeon = id => /^dungeon:\d+$/.test(id);
 const isCity = id => /^city:\d+$/.test(id);
 const isMath = id => /^math:\d+$/.test(id);
+// A grammar world: a name in grammar-core's menu, or it's no grammar (an unknown name is the first shape, as any unknown world).
+const isGrammar = id => id.startsWith('grammar:') && GRAMMAR_WORLDS.some(g => 'grammar:' + g.name === id);
 const isUniverse = id => /^universe:\d+$/.test(id);
 // The endless lattice (universe-plan step 5): a universe too, so everything a universe refuses it refuses.
 const isEndless = id => /^endless:\d+$/.test(id);
@@ -1824,7 +1830,7 @@ function fileWhyNot(e){
   if (!e.colour) return 'a world with no colour can\'t take worlds yet: a drop needs its parent\'s colour for everything the child isn\'t';
   return null;
 }
-const takesWorlds = id => isKit(id) || isShape(id) || isRow(id) || isScatter(id) || isMath(id) || isLattice(id) || isCaves(id) || isDungeon(id) || isCity(id) || (isFile(id) && !fileWhyNot(shelfEntry(id)));
+const takesWorlds = id => isKit(id) || isShape(id) || isRow(id) || isGrammar(id) || isScatter(id) || isMath(id) || isLattice(id) || isCaves(id) || isDungeon(id) || isCity(id) || (isFile(id) && !fileWhyNot(shelfEntry(id)));
 // The kit: 12, 14 and 16 as planned (decision 7), 10, small enough for the self-test,
 // and 8 and 6 (asked for 2026-11-14): at 6 the world is one 64³ assembly of parts, one chunk.
 const depthChoices = id => isRow(id) ? [4, 5, 6, 7, 8].map(L => ({ v: L, label: `L=${L} (${(4 ** L).toLocaleString()}³)` }))
@@ -1840,6 +1846,8 @@ const depthChoices = id => isRow(id) ? [4, 5, 6, 7, 8].map(L => ({ v: L, label: 
   : isScatter(id) ? [9, 10, 11, 12].map(D => ({ v: D, label: `D=${D} (${((2 ** D / 128) ** 2).toLocaleString()} specimens)` }))
   // The math world: cells of 192, so D = 12 holds 441 objects (~30 s of work, a few s over the workers).
   : isMath(id) ? [9, 10, 11, 12].map(D => ({ v: D, label: `D=${D} (${(Math.floor(2 ** D / MATH_DEFAULTS.pitch) ** 2).toLocaleString()} objects)` }))
+  // A grammar: 8 to 20, every D for the flake, even D for the quarter-size ones (grammar-findings Q1).
+  : isGrammar(id) ? grammarDepths(grammarByName(id.slice(8))).map(D => ({ v: D, label: `D=${D} (${(2 ** D).toLocaleString()}³)` }))
   : [8, 9, 10, 11, 12].map(D => ({ v: D, label: `D=${D} (${(2 ** D).toLocaleString()}³)` }));
 function fillDepth(){
   fillSeed();
@@ -1871,7 +1879,7 @@ function fillDepth(){
     sel.value = String(state.depth); fillClay(); return;
   }
   if (state.depth === null || !depthChoices(state.world).some(c => c.v === state.depth))
-    state.depth = isRow(state.world) ? 8 : isScatter(state.world) || isCaves(state.world) ? 12 : isCity(state.world) || isMath(state.world) ? 11 : (state.world === 'shape:gyroid' ? 9 : 10);
+    state.depth = isRow(state.world) ? 8 : isGrammar(state.world) ? GRAMMAR_D.open : isScatter(state.world) || isCaves(state.world) ? 12 : isCity(state.world) || isMath(state.world) ? 11 : (state.world === 'shape:gyroid' ? 9 : 10);
   sel.value = String(state.depth);
   if (isMath(state.world)) fillMath();
 }
@@ -2653,7 +2661,7 @@ async function buildWorld(signal, gen){
   if (isEndless(state.world)) return buildEndless();
   const t0 = performance.now();
   let math = null;
-  let store = createStore(), root, D, label, colour, scatter = null, lattice = null, kit = null, caves = null, clay = null, dungeon = null, city = null, classes = null, file = null, shaped = false;
+  let store = createStore(), root, D, label, colour, scatter = null, lattice = null, kit = null, caves = null, clay = null, dungeon = null, city = null, grammar = null, classes = null, file = null, shaped = false;
   // The keys a scene log starts from (a world that takes worlds), and why a world takes none.
   // `lazy`: a view made real when B is first pressed (step 5).
   let sceneKeys = null, noEdit = null, lazy = false;
@@ -2791,6 +2799,17 @@ async function buildWorld(signal, gen){
     city.desc = desc; city.info = plan.info;
     label = `city: ${plan.info.blocks} block${plan.info.blocks > 1 ? 's' : ''}, ${plan.info.buildings.toLocaleString()} buildings`;
     colour = desc;
+  } else if (isGrammar(state.world)){
+    /* Here, on this thread, like a row (docs/cyclicworld.md step 2): the
+       situation memo builds any of them in milliseconds (the twisting frame at
+       D = 20 is 1,472 nodes, the most), into a real store, so a grammar takes
+       worlds as a row does. The colour is the descriptor alone. */
+    const g = grammarByName(state.world.slice(8)), b = buildGrammar(store, g, state.depth);
+    root = b.root; D = state.depth;
+    grammar = { name: g.name, situations: b.situations, ms: performance.now() - t0 };
+    label = `grammar: ${GRAMMAR_WORLDS.find(w => w.name === g.name).label}`;
+    colour = grammarDesc({ name: g.name, D });
+    shaped = true;
   } else if (isRow(state.world)){
     const row = ROWS[+state.world.slice(4)], a = automatonOf(CORE, row.cfgFor(state.depth));
     ({ root, D } = store.fromRadix4(state.depth, a.start, a.step, a.accept, a.keyOf));
@@ -2831,7 +2850,7 @@ async function buildWorld(signal, gen){
   const snap = worldSnapshot(store, root, D, { counts, classes, colour });
   const t2 = performance.now(), toolWas = W?.edit?.kind;
   W = { id: state.world, label, store, root, D, side: 2 ** D, top: Math.max(0, D - 6), nodes: store.size, voxels: counts.of(root), counts,
-        buildMs: tBuilt - t0, prepMs: t2 - t1, scatter, math, lattice, kit, caves, clay, dungeon, city, file, colour, source: sourceOf(), classes: classes ? classes.size : null,
+        buildMs: tBuilt - t0, prepMs: t2 - t1, scatter, math, lattice, kit, caves, clay, dungeon, city, grammar, file, colour, source: sourceOf(), classes: classes ? classes.size : null,
         // Made with the snapshot, as a tailer starts from what the snapshot holds.
         // Every editable world has one log (docs/onelog-plan.md step 3) and a real store,
         // here, with an interner. Clay takes blocks and worlds, with Tab between (plan
@@ -2883,6 +2902,12 @@ function defaultView(){
   // A file opens where it was saved, if it says.
   if (W.file?.view) return { eye: W.file.view.eye.slice(), yaw: W.file.view.yaw, pitch: W.file.view.pitch };
   if (isRow(W.id)) return { eye: [-0.15 * s, 1.1 * s, -0.25 * s], yaw: 0.62, pitch: -0.5 };
+  // A grammar from outside its cube's low corner, above it, looking at its centre: the
+  // whole shape at once (the row's view, at its corner, showed a wall of one copy).
+  if (W.grammar){
+    const c = [0.5 * s, 0.5 * s, 0.5 * s], eye = [-0.4 * s, 1.3 * s, -0.6 * s], v = c.map((x, a) => x - eye[a]);
+    return { eye, yaw: Math.atan2(v[0], v[2]), pitch: Math.atan2(v[1], Math.hypot(v[0], v[2])) };
+  }
   // The endless lattice: low over its centre cell's near edge, looking along z over it.
   if (W.endless){
     const { L, win } = W.endless, C = L.cell, c = [win.centre[0] - win.origin[0], win.centre[1] - win.origin[1]];
@@ -3196,7 +3221,9 @@ function cameraEase(dt){
 
    **The eye is the walker's.** Each frame the eye is put at walkerEye; if anything
    else moved it in between (a link, a new world, a seed, the home view, a selftest),
-   the walker is put where the eye now is, and falls from there. The mouse looks
+   the walker is put where the eye now is, and falls from there. But a new world
+   opened walking lands at once where its opening view looks (landWalker, below;
+   dungeon-log §11.5), since that view is a flier's, far over the ground. The mouse looks
    (lookBy) instead of orbiting: a drag of either button, or with the pointer locked
    by a click (Esc frees it), the mouse alone. The wheel doesn't dolly. Edit mode
    still works: the tools aim from the eye as they do flying.
@@ -3215,7 +3242,7 @@ function cameraEase(dt){
    hangs. It was a key of its own for a day, Alt and then Ctrl, but alt-W closed the
    tab in the user's Chrome, and ctrl-W does the same on Windows and Linux; a page
    can stop neither. */
-const walk = { on: params.get('walk') === '1', w: null, eye: null, world: null, of: null, store: null, root: null, holes: 0, moving: false, note: '' };
+const walk = { on: params.get('walk') === '1', w: null, eye: null, world: null, of: null, store: null, root: null, holes: 0, moving: false, note: '', landed: null };
 // A dungeon's secret doors, from its descriptor's table (a file of one has it too).
 function doorsOf(colour){
   if (colour?.kind !== 'dungeon' || !colour.table) return null;
@@ -3254,6 +3281,39 @@ function setWalk(on){
   if (on) say(edit.on ? 'walking: WASD, space jumps, shift runs and climbs, a drag looks (C flies)' : 'walking: WASD, space jumps, shift runs and climbs; click to look with the mouse (C flies)');
   else if (walk.note) say(walk.note); else say('flying (C walks)');
 }
+/* A new world opened walking (2026-12-05, the user's report: "the next world you
+   switch to you will be in walk and sometimes there is no floor so you end up falling
+   for a long time"). Walking carries across a switch, and the walker used to start at
+   the world's opening view, which is a flier's: up to 1.1 sides over the ground and
+   often outside the world's corner. A kit at D = 8 fell for 2.6 s, a D = 12 world 40 s
+   (maxFall is 120 a second), and from outside the corner it landed on the plain
+   beside the world, which isn't drawn. Now loadWorld, when it puts the eye at the
+   opening view, lands the walker at once where that view looks:
+     - the middle of the view's first hit (centreHit, the orbit camera's), backed off
+       LAND_BACK voxels toward the eye, so you stand in front of what the view showed,
+       not on top of it; no hit, the eye itself;
+     - pulled into the world's footprint, so a view from outside the corner lands on
+       the world's edge, not on the plain beside it;
+     - settled up out of anything it's in, or put over the world's top if 64 voxels
+       aren't enough, then walk-core's drop: straight down onto the first ground, in
+       about log2(side) questions, so it costs nothing at any depth. openWorld's rock
+       below y = 0 means there is always ground;
+     - level (pitch 0): a flier's view looks down on the world, a walker's along it.
+   A link with ?eye= keeps its eye (it was saved where the walker stood), and C in
+   mid-air still falls: that's asked for. */
+const LAND_BACK = 8;
+function landWalker(){
+  const world = walkWorld(), d = fwd(), hit = centreHit(), back = hit ? Math.max(0, hit.t - LAND_BACK) : 0;
+  const eye = cam.eye.map((v, a) => v + back * d[a]);
+  for (const a of [0, 2]) eye[a] = Math.min(Math.max(eye[a], WALK.half), W.side - WALK.half);
+  const w = createWalker(eye);
+  if (!settleWalker(w, world)) w.p[1] = Math.max(w.p[1], W.side);
+  dropWalker(w, world);
+  cam.pitch = 0;
+  cam.eye = walkerEye(w);
+  walk.w = w; walk.eye = cam.eye.slice(); walk.moving = false;
+  walk.landed = { of: W.id, from: eye, at: w.p.slice() };
+}
 const lookTo = (dx, dy) => { const l = lookBy(cam, dx, dy, innerHeight); cam.yaw = l.yaw; cam.pitch = l.pitch; };
 // One frame of walking, dt in ms. `p` is the pad's reading (or null).
 function walkStep(dt, p){
@@ -3277,7 +3337,8 @@ function walkStep(dt, p){
 // For test/browser/walk.test.js: what walking is doing, and an eye moved from outside (as a link or a selftest moves it).
 window.__walk = {
   state: () => ({ on: walk.on, ground: walk.w ? walk.w.ground : null, climbing: walk.w ? walk.w.climbing : null, p: walk.w ? walk.w.p.slice() : null, lift: walk.w ? walk.w.lift : 0,
-                  eye: cam.eye.slice(), yaw: cam.yaw, pitch: cam.pitch, holes: walk.holes, url: new URLSearchParams(location.search).get('walk'), height: innerHeight }),
+                  eye: cam.eye.slice(), yaw: cam.yaw, pitch: cam.pitch, holes: walk.holes, url: new URLSearchParams(location.search).get('walk'), height: innerHeight,
+                  landed: walk.landed, world: W?.id ?? null }),
   eyeTo: e => { cam.eye = e.slice(); },
 };
 const touchPair = () => {
@@ -4736,6 +4797,9 @@ function loadWorld(resetView){
       if (gen !== buildGen || !await buildWorld(ac.signal, gen)) return resolve(false);
       if (resetView === true || (!resetView && !params.has('eye'))){
         const v = defaultView(); cam.eye = v.eye; cam.yaw = v.yaw; cam.pitch = v.pitch;
+        // Walking into a new world: on its ground at once, not a fall from the flying view.
+        if (walk.on && W.D > ACTOR_MAX_D) setWalk(true);
+        if (walk.on) landWalker();
       }
       saveView();
       resolve(true);
@@ -5530,6 +5594,7 @@ function hud(){
     `<b>${esc(W.label)}</b>${isSeeded(W.id) ? `  seed ${seedOf(W.id)}` : ''}  D=${W.D} (${W.side.toLocaleString()}³)  ${k(W.nodes)} nodes, built ${W.buildMs.toFixed(0)} + ${W.prepMs.toFixed(0)} ms\n` +
     (W.scatter ? `<span class="sec">scatter</span> ${W.scatter.layout.cells.length.toLocaleString()} unique specimens (${W.scatter.skipped} recipes skipped as repeats), ` +
       `${W.scatter.blocks.toLocaleString()} blocks, ${k(W.scatter.dropped || 0)} nodes pruned, ${W.scatter.threads ? `${W.scatter.threads} threads` : '<span class="warn">main thread</span>'}\n` : '') +
+    (W.grammar ? `<span class="sec">grammar</span> ${W.grammar.name}, ${W.grammar.situations.toLocaleString()} situations in the memo, ${W.grammar.ms.toFixed(1)} ms on this thread\n` : '') +
     (W.math ? `<span class="sec">math</span> ${W.math.layout.cells.length.toLocaleString()} objects, R ${W.math.desc.rMin}–${W.math.desc.rMax}, colour ${W.math.desc.repeat === 1 ? 'one gamut an object' : `cyclic ×${W.math.desc.repeat}`}, ` +
       `${W.math.blocks.toLocaleString()} blocks, ${k(W.math.dropped || 0)} nodes pruned, ${W.math.threads ? `${W.math.threads} threads` : '<span class="warn">main thread</span>'}\n` : '') +
     (W.lattice ? `<span class="sec">lattice</span> R=${W.lattice.desc.R} (${stackOf(W.lattice.desc.R).map(l => l.radix).join('·')}), ${W.lattice.desc.n.join('×')}, gap ${W.lattice.desc.gap}${W.lattice.desc.align ? ' (pitch aligned)' : ''}, ` +
@@ -5572,6 +5637,7 @@ function hud(){
       `median of ${W.edit.samples.length}: ${medianOf(W.edit.samples.map(x => x.ms)).toFixed(0)} ms` : '') +
     (benchHud.status || benchHud.text ? `\n<span class="bench">${benchHud.status || benchHud.text}</span>` : '');
   window.__stream = { state: { ...state }, world: { id: W.id, D: W.D, nodes: W.nodes, buildMs: W.buildMs,
+      grammar: W.grammar ? { name: W.grammar.name, situations: W.grammar.situations } : null,
       math: W.math ? { objects: W.math.layout.cells.length, blocks: W.math.blocks, threads: W.math.threads, fellBack: W.math.fellBack || null,
                        reused: !!W.math.reused, repeat: W.math.desc.repeat, ms: W.math.ms } : null,
       scatter: W.scatter ? { specimens: W.scatter.layout.cells.length, skipped: W.scatter.skipped, blocks: W.scatter.blocks,
@@ -5964,6 +6030,21 @@ window.streamSelftest = async function streamSelftest(opts = {}){
     await setSeed(2, { now: true });
     await run('the city at seed 2', { until: isConverged });
     report.city.seed2 = { ...look(), eyeKept: eye.every((v, a) => v === cam.eye[a]) }; }
+  // 11. Grammars (docs/cyclicworld.md step 2): built here, held to Node's numbers
+  // (buildGrammar), the depth menu (even D only for the quarter-size ones) and the
+  // link; the twisting frame at D = 12, then the flake at an odd D.
+  { const look = () => ({ name: W.grammar.name, D: W.D, nodes: prune(W.store.snapshot().keys, [W.root]).keys.length / 9, voxels: W.voxels,
+                          situations: W.grammar.situations, select: $('world').value, depths: [...$('depth').options].map(o => +o.value),
+                          world: new URLSearchParams(location.search).get('world'), depth: new URLSearchParams(location.search).get('depth'),
+                          tools: W.edit?.tools.slice() ?? null, colour: W.colour?.kind ?? null,
+                          words: [...streamer.S.cache.values()].reduce((a, e) => a + (e.words || 0), 0) });
+    report.grammar = {};
+    for (const [name, D] of [['frame10', 12], ['flake', 13]]){
+      state.world = 'grammar:' + name; state.depth = D; fillWorlds(); fillDepth();
+      await loadWorld(true);
+      await run(`switch to grammar:${name}`, { until: isConverged });
+      report.grammar[name] = look();
+    } }
   report.glError = gl.getError();
   report.mode = pool.mode; report.completed = pool.completed; report.discarded = streamer.S.stats.discarded;
   report.gpu = { ...gpu };
@@ -8090,6 +8171,8 @@ window.fileSelftest = async function fileSelftest(opts = {}){
       { world: 'city:1', depth: 9, pin: [5423681, 3525] },
       // The math world's colour is its descriptor and its table (TBLE), like the scatter's (docs/math-world.md).
       { world: 'math:1', depth: 9, math: mathDesc({ D: 9 }), pin: [1284573, 17252] },
+      // A grammar's colour is its descriptor alone (grammar-core's grammarColour; docs/cyclicworld.md step 2).
+      { world: 'grammar:frame10', depth: 12, pin: [481890304, 608] },
       { world: 'shape:sphere', depth: 8 },
       { world: 'row:146', depth: 6 },
     ];

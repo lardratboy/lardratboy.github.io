@@ -39,6 +39,11 @@
                                   mathColour): the hills' colour, and in
                                   each object's box the gamut of its own
                                   frame, once or `repeat` times an axis
+     { kind: 'grammar', name, D, c } a grammar world's (grammar-core.js,
+                                  grammarColour): the gamut in the frame
+                                  of the copy of side 2^c holding the
+                                  point, turned with it. The name is a
+                                  catalogue grammar's; nothing to rebuild
      { kind: 'baked', skin, words, bits }
                                   an imported asset's own colours
                                   (baked-core.js, createBaked): data, not a
@@ -73,6 +78,7 @@ import { clayColour } from './clay-core.js';
 import { dungeonColour } from './dungeon-core.js';
 import { cityColour } from './city-core.js';
 import { mathColour } from './math-core.js';
+import { grammarColour } from './grammar-core.js';
 import { createBaked } from './baked-core.js';
 
 const TAU = 2 * Math.PI;
@@ -119,5 +125,6 @@ export function colourOf(desc, world = null){
   if (desc.kind === 'dungeon') return dungeonColour(desc, rgb8);
   if (desc.kind === 'city') return cityColour(desc, rgb8);
   if (desc.kind === 'math') return mathColour(desc, rgb8);
+  if (desc.kind === 'grammar') return grammarColour(desc, rgb8);
   throw new Error(`colourOf: unknown kind '${desc.kind}'`);
 }

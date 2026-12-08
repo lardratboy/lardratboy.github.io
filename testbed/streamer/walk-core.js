@@ -166,6 +166,34 @@ export function settle(w, world, reach = 64){
   return false;
 }
 
+/* Straight down onto the first ground under the walker, at once: where a fall
+   with no wish would stop, the box flush on the highest solid layer below its
+   feet (2026-12-05: a new world opened walking put the walker at its flying
+   view, up to 1.1 sides over the ground, and a D = 12 world was a 40-second
+   fall). A fall tests a layer at a time; this asks the world for the box's
+   footprint from a layer m up to the feet, and halves on whether it holds
+   anything: about log2(height) questions, so a D = 22 world lands as fast as
+   a dungeon. openWorld's rock below y = 0 means there is always ground: a
+   walker over nothing lands on the plain at the world's foot. False, and
+   nothing moved, if the box is inside something (settle first). */
+export function drop(w, world){
+  const o = w.o, p = w.p;
+  if (inside(world, o, p)) return false;
+  const { lo, hi } = boxOf(o, p);
+  // The layers a fall would test: from the one under the feet down (moveAxis's L).
+  let a = -1, b = Math.floor(p[1] + EPS) - 1;
+  if (b < a) b = a;
+  // The highest solid layer is in [a, b]: [a, feet) always holds one (y = −1 is rock).
+  while (a < b){
+    const m = Math.ceil((a + b) / 2);
+    lo[1] = m; hi[1] = b + 1;
+    if (world(lo, hi)) a = m; else b = m - 1;
+  }
+  p[1] = a + 1;
+  w.v[0] = w.v[1] = w.v[2] = 0; w.lift = 0; w.ground = true; w.climbing = false;
+  return true;
+}
+
 /* One frame of dt seconds. input: { move: [x, z], the wish on the ground,
    length at most 1 (wishOf); sprint; jump, held; climb, held }. */
 export function stepWalk(w, world, input, dt){
