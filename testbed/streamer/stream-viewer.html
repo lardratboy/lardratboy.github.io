@@ -55,6 +55,7 @@
   #kitInfo{ color:#4e4e5e; white-space:pre-wrap; }
   #kitInfo .warn{ color:#d08a5a; }
   #mathCtl{ border-left:2px solid rgba(255,255,255,.08); padding-left:8px; margin:4px 0; }
+  #grammarCtl{ border-left:2px solid rgba(255,255,255,.08); padding-left:8px; margin:4px 0; }
   #mathInfo{ color:#4e4e5e; white-space:pre-wrap; max-width:320px; }
   /* The build toast (docs/lattice3d-plan.md): what is being built, and how
      far along, while the old world keeps drawing. */
@@ -188,6 +189,10 @@
     <label>sizes <select id="mathSizes"><option value="32,128">32 to 128</option><option value="32,64">32 to 64</option><option value="64,128">64 to 128</option><option value="128,128">all 128</option></select></label>
     <div id="mathInfo"></div>
   </div>
+  <div id="grammarCtl" hidden>
+    <label>colour <select id="grammarLook"><option value="fixed">one gradient over the root's 4³ cells</option><option value="levels">a gamut at every level</option></select></label>
+    <div id="grammarInfo"></div>
+  </div>
   <div id="clayCtl" hidden>
     <label>lump <select id="clayLump"></select></label>
     <label>shape <select id="clayShape"><option value="ball">a ball</option><option value="block">a block</option></select></label>
@@ -265,7 +270,8 @@ drop .vdag files anywhere to open them</pre></section>
 ?world=dungeon:&lt;seed&gt;&amp;dungeon=D,floors
 ?world=city:&lt;seed&gt;&amp;depth=9..13
 ?world=math:&lt;seed&gt;&amp;depth=9..12&amp;math=repeat,rMin,rMax   (repeat 1, 2 or 4)
-?world=grammar:flake|frame|frame10|sponge56|twist&amp;depth=8..20   (even D but the flake's)
+?world=grammar:flake|flakecube|frame|frame10|sponge56|twist&amp;depth=8..38   (even D but the flake's to 20; flying only past 30)
+?grammarcolour=levels   a grammar's colour at every level (the gamut, varied however deep)
 ?world=universe:&lt;seed&gt;   kits, cities and the scatter on one plane   ?tint=0 no tint far off
 ?hud=1 opens with the panels   ?wire=1 with the wireframe   ?walk=1 walking
 ?quiet draws once converged   ?selftest runs streamSelftest()
@@ -345,7 +351,7 @@ import * as gizmo from './gizmo-core.js';
 import * as camera from './camera-core.js';
 import { GLSL_DECODE, GLSL_ATTR } from './chunk-glsl.js';
 import { createWorld, createStreamer, worldSnapshot, createTailer, createJobRunner, keyOf, forestKey, DEFAULTS, clearance as clearanceOf, solidDepth } from './stream-core.js';
-import { aimAt, aimInAir, pick, leaveSolid, boxOf, boxEdges, reachOf, createRepeat, PALETTE, MAX_BLOCK_LEVEL, AIR_PER_SIDE, BREAK } from './edit-core.js';
+import { aimAt, aimInAir, pick, leaveSolid, boxOf, boxEdges, reachOf, createRepeat, PALETTE, MAX_BLOCK_LEVEL, AIR_PER_SIDE, BREAK, MAX_D as EDIT_MAX_D } from './edit-core.js';
 import { colourOf } from './colours.js';
 import { StreamPool } from './stream-pool.js';
 import { GLSL_RAY, GLSL_RAY_ATTR, TREE_TEXELS, TREE_W, BRICK_ROW } from './ray-glsl.js';
@@ -366,7 +372,7 @@ import { caveDesc } from './cave-core.js';
 import { clayDesc, clayFromParam, clayParam, buildClay, clayPlace, CLAY_LIMITS, CLAY_DEFAULTS, GROUND_DEPTH } from './clay-core.js';
 import { mathDesc, mathFromParam, mathParam, mathInfo, MATH_FAMILIES, MATH_SHAPES, MATH_DEFAULTS, TABLE_WORDS as TABLE_WORDS_MATH } from './math-core.js';
 import { dungeonDesc, dungeonFromParam, dungeonParam, dungeonPlan, buildDungeon, dungeonGround, planFromTable, secretDoors, DUNGEON_LIMITS, CELL as DUNGEON_CELL } from './dungeon-core.js';
-import { GRAMMAR_WORLDS, GRAMMAR_D, grammarByName, grammarDepths, grammarDesc, buildGrammar } from './grammar-core.js';
+import { GRAMMAR_WORLDS, GRAMMAR_D, grammarByName, grammarDepths, grammarDesc, buildGrammar, grammarStep } from './grammar-core.js';
 import { buildCity, cityPlan, cityDesc, cityGround, TYPE_NAMES as CITY_TYPES, TOWER_NAMES as CITY_TOWERS, DISTRICT_NAMES as CITY_DISTRICTS } from './city-core.js';
 import { createUniverse, planeOf, flatGround, flatKey, flatDesc, toLocal, dirToLocal, boxToUniverse, turnMatrix, instanceAt, demoUniverse, tintOf, tintAt, universeWorld, universeHoles,
          endlessOf, endlessWindow, recentre, cellAt, cellOf, districtOf, worldsToDrop, ENDLESS, ENDLESS_KINDS } from './universe-core.js';
@@ -1576,6 +1582,10 @@ state.dungeon = (() => {
   try { return params.has('dungeon') ? dungeonFromParam(params.get('dungeon'), seed) : dungeonDesc({ seed }); }
   catch (e){ console.warn('?dungeon refused:', e.message); return dungeonDesc({ seed }); }
 })();
+/* A grammar's colour (findings Q18 (b), 2026-12-08): the gradient by default, or
+   ?grammarcolour=levels, the gamut at every level, which stays varied however deep
+   you go and costs 6 to 25× more a colour sample (grammar-core's LEVELS). */
+state.grammarLook = params.get('grammarcolour') === 'levels' ? 'levels' : 'fixed';
 /* The math world (docs/math-world.md): the seed is the world id's and the depth the
    depth menu's, as the scatter's; ?math=repeat,rMin,rMax holds the rest. */
 state.math = (() => {
@@ -1846,8 +1856,10 @@ const depthChoices = id => isRow(id) ? [4, 5, 6, 7, 8].map(L => ({ v: L, label: 
   : isScatter(id) ? [9, 10, 11, 12].map(D => ({ v: D, label: `D=${D} (${((2 ** D / 128) ** 2).toLocaleString()} specimens)` }))
   // The math world: cells of 192, so D = 12 holds 441 objects (~30 s of work, a few s over the workers).
   : isMath(id) ? [9, 10, 11, 12].map(D => ({ v: D, label: `D=${D} (${(Math.floor(2 ** D / MATH_DEFAULTS.pitch) ** 2).toLocaleString()} objects)` }))
-  // A grammar: 8 to 20, every D for the flake, even D for the quarter-size ones (grammar-findings Q1).
-  : isGrammar(id) ? grammarDepths(grammarByName(id.slice(8))).map(D => ({ v: D, label: `D=${D} (${(2 ** D).toLocaleString()}³)` }))
+  // A grammar: 8 to 20, every D for the flake, even D for the quarter-size ones (grammar-findings Q1),
+  // then even D to 38 (Q16 (b)), named for what they don't do: walking stops at the actors'
+  // D = 22 (setWalk) and editing at edit-core's 30 (loadWorld's noEdit).
+  : isGrammar(id) ? grammarDepths(grammarByName(id.slice(8))).map(D => ({ v: D, label: `D=${D} (${(2 ** D).toLocaleString()}³${D > EDIT_MAX_D ? ', flying only' : D > ACTOR_MAX_D ? ', no walking' : ''})` }))
   : [8, 9, 10, 11, 12].map(D => ({ v: D, label: `D=${D} (${(2 ** D).toLocaleString()}³)` }));
 function fillDepth(){
   fillSeed();
@@ -1859,6 +1871,8 @@ function fillDepth(){
   $('dungeonCtl').hidden = !isDungeon(state.world);
   $('cityCtl').hidden = !isCity(state.world);
   $('mathCtl').hidden = !isMath(state.world);
+  $('grammarCtl').hidden = !isGrammar(state.world);
+  if (isGrammar(state.world)) fillGrammar();
   // The world tool is every named world's with a real store (takesWorlds), and clay's,
   // which has blocks too (onelog-plan Q1).
   $('editL').hidden = !isClay(state.world) && !takesWorlds(state.world);
@@ -1877,6 +1891,14 @@ function fillDepth(){
     state.depth = state.clay.D;
     if (!depthChoices(state.world).some(c => c.v === state.depth)) sel.add(new Option(`D=${state.depth} (from the link)`, state.depth));
     sel.value = String(state.depth); fillClay(); return;
+  }
+  /* The menu goes past 20 in even D (findings Q16 (b)); the flake's odd D past 20
+     come from the link alone, to GRAMMAR_D.deep. The first thing that breaks is
+     chunk-core's nodeAt at D = 39, whose shift counts pass 31 (JavaScript shifts
+     by the count mod 32). */
+  if (isGrammar(state.world) && !depthChoices(state.world).some(c => c.v === state.depth) && state.depth > GRAMMAR_D.max && state.depth <= GRAMMAR_D.deep && state.depth % grammarStep(grammarByName(state.world.slice(8))) === 0){
+    sel.add(new Option(`D=${state.depth} (from the link)`, state.depth));
+    sel.value = String(state.depth); return;
   }
   if (state.depth === null || !depthChoices(state.world).some(c => c.v === state.depth))
     state.depth = isRow(state.world) ? 8 : isGrammar(state.world) ? GRAMMAR_D.open : isScatter(state.world) || isCaves(state.world) ? 12 : isCity(state.world) || isMath(state.world) ? 11 : (state.world === 'shape:gyroid' ? 9 : 10);
@@ -1900,6 +1922,22 @@ function showMath(){
   $('mathInfo').textContent = i ? `${i.objects.toLocaleString()} objects of ${i.shapes} shapes (of ${MATH_SHAPES.length}), R ${i.rLo} to ${i.rHi}: ` +
     MATH_FAMILIES.map((f, k) => i.byFamily[k] ? `${i.byFamily[k]} ${f}` : null).filter(Boolean).join(', ') +
     `\n${b.blocks.toLocaleString()} blocks, ${W.nodes.toLocaleString()} nodes, ${b.threads ? `${b.threads} threads` : 'main thread'}${b.reused ? ', the last build recoloured' : ''}` : '';
+}
+/* ---- a grammar's panel: its colour (findings Q18 (b)) ---------------------------
+   A new look rebuilds the world (milliseconds) and keeps the eye. Every chunk is
+   coloured again, so the levels look shows its cost at once. */
+function fillGrammar(){
+  $('grammarLook').value = state.grammarLook;
+  $('grammarInfo').textContent = state.grammarLook === 'levels'
+    ? 'varied at every scale; it changes with the lod, and costs 6 to 25× more to colour a chunk'
+    : 'one gradient: from about 16 levels in, all one colour';
+}
+function bindGrammar(){
+  $('grammarLook').addEventListener('change', () => {
+    state.grammarLook = $('grammarLook').value === 'levels' ? 'levels' : 'fixed';
+    fillGrammar();
+    loadWorld('keep').catch(e => console.error('grammar build failed', e));
+  });
 }
 function bindMath(){
   const go = over => { state.math = mathDesc({ ...state.math, ...over }); fillMath(); loadWorld('keep').catch(e => console.error('math build failed', e)); };
@@ -2147,7 +2185,8 @@ function sourceOf(){
   return { world: state.world, depth: isLattice(state.world) || isKit(state.world) || isClay(state.world) || isDungeon(state.world) || isUniverse(state.world) || isEndless(state.world) ? null : state.depth,
            lattice: isLattice(state.world) ? latticeParam(state.lattice) : null, kit: isKit(state.world) ? kitParam(state.kit) : null,
            clay: isClay(state.world) ? clayParam(state.clay) : null, dungeon: isDungeon(state.world) ? dungeonParam(state.dungeon) : null,
-           math: isMath(state.world) ? mathParam(state.math) : null };
+           math: isMath(state.world) ? mathParam(state.math) : null,
+           grammarcolour: isGrammar(state.world) && state.grammarLook !== 'fixed' ? state.grammarLook : null };
 }
 const colourNote = status => ({
   same: 'colour as written',
@@ -2370,6 +2409,7 @@ function goToSource(src){
     if (src.kit) state.kit = kitFromParam(src.kit, seedOf(id));
     if (src.clay) state.clay = clayFromParam(src.clay);
     if (src.dungeon) state.dungeon = dungeonFromParam(src.dungeon, seedOf(id));
+    if (isGrammar(id)) state.grammarLook = src.grammarcolour === 'levels' ? 'levels' : 'fixed';
   } catch { /* a link that no longer parses: the current controls stand */ }
 }
 function removeFromShelf(){
@@ -2808,7 +2848,7 @@ async function buildWorld(signal, gen){
     root = b.root; D = state.depth;
     grammar = { name: g.name, situations: b.situations, ms: performance.now() - t0 };
     label = `grammar: ${GRAMMAR_WORLDS.find(w => w.name === g.name).label}`;
-    colour = grammarDesc({ name: g.name, D });
+    colour = grammarDesc({ name: g.name, D, look: state.grammarLook });
     shaped = true;
   } else if (isRow(state.world)){
     const row = ROWS[+state.world.slice(4)], a = automatonOf(CORE, row.cfgFor(state.depth));
@@ -2829,6 +2869,11 @@ async function buildWorld(signal, gen){
     shaped = true;
   }
   if (gen !== buildGen) return false;
+  /* Past edit-core's MAX_D (30) a world is for flying (findings Q16 (b), 2026-12-08:
+     only a grammar goes there, D to 38). place refuses it, and a coordinate past
+     2^31 leaves the int32 that `>>` and the log's words hold. */
+  const tooDeep = D > EDIT_MAX_D;
+  if (tooDeep && !noEdit) noEdit = `no editing past D = ${EDIT_MAX_D}: a world this deep is for flying through (edit-core holds a voxel's coordinates in an int32)`;
   // The counts and the snapshot hold the main thread (the build's last
   // phase text would sit there meanwhile): say so, and let it paint.
   // (buildMs stops before that frame's wait.)
@@ -2865,7 +2910,8 @@ async function buildWorld(signal, gen){
         // The scatter, the lattice, the caves and a large file wait for B (`lazy`,
         // step 5): their keys and poses are kept for `makeReal`.
         // The dungeon has both tools too (docs/dungeon-log.md): blocks to break its walls. So has the city.
-        edit: clay || dungeon || city ? newEdit(store, root, counts, classes, snap.keys, ['blocks', 'scene'])
+        edit: tooDeep ? null
+            : clay || dungeon || city ? newEdit(store, root, counts, classes, snap.keys, ['blocks', 'scene'])
             : kit ? newEdit(store, root, counts, classes, kit.baseKeys, ['scene'])
             : shaped ? newEdit(store, root, counts, classes, snap.keys, ['scene'])
             : sceneKeys ? newEdit(store, root, counts, classes, sceneKeys, ['blocks', 'scene']) : null,
@@ -4154,7 +4200,7 @@ function drawWire(w, h){
     gl.uniform3f(WU_.uOrigin, origin[0], origin[1], origin[2]);
     gl.uniform1f(WU_.uCellSize, e.cellSize);
     gl.uniform1ui(WU_.uOpenSides, open);
-    gl.uniform3fv(WU_.uLodColor, LOD_COLORS[d.lod]);
+    gl.uniform3fv(WU_.uLodColor, LOD_COLORS[Math.min(d.lod, LOD_COLORS.length - 1)]);
     gl.uniform3fv(WU_.uChunkColor, chunkColor(d));
     gl.bindVertexArray(e.gpu.vao);
     gl.drawElementsInstanced(gl.LINES, CUBE_LINES / 2, gl.UNSIGNED_BYTE, CUBE_TRIS, n);
@@ -4591,6 +4637,8 @@ window.__camera = {
   state: () => ({ eye: cam.eye.slice(), yaw: cam.yaw, pitch: cam.pitch, radius: orbitCam.radius, held: orbitCam.seen === camKey(), pending: orbitCam.pending,
                   threshold: pushThreshold(), speed: cam.speedMul, fly: W ? flySpeed() : 0, clear: view.clear, depth: view.depth, height: innerHeight, width: innerWidth, pointers: orbitCam.pointers.size }),
   centre: (n = 65) => { const d = renderDistances(n, n, 'raster'); return d[(n * n - 1) / 2]; },
+  // experiments/grammar-deep.mjs: the eye put somewhere each frame, the look kept.
+  to: eye => camTo({ eye: eye.slice(), yaw: cam.yaw, pitch: cam.pitch }),
 };
 window.__edit = {
   // A drop baking in steps: its promise (whether it landed), or null when none is.
@@ -4671,7 +4719,7 @@ function saveView(){
   const q = new URLSearchParams(location.search);
   // A shelf world's link is what it was built from: a link can't hold the file.
   const src = sourceOf();
-  for (const [k, v] of [['world', src?.world], ['depth', src?.depth], ['lattice', src?.lattice], ['kit', src?.kit], ['clay', src?.clay], ['dungeon', src?.dungeon], ['math', src?.math]])
+  for (const [k, v] of [['world', src?.world], ['depth', src?.depth], ['lattice', src?.lattice], ['kit', src?.kit], ['clay', src?.clay], ['dungeon', src?.dungeon], ['math', src?.math], ['grammarcolour', src?.grammarcolour]])
     if (v == null) q.delete(k); else q.set(k, v);
   // The endless lattice's eye is in its window's coordinates: a link holds it absolute (step 5).
   q.set('eye', absoluteEye().map(v => Math.round(v)).join(','));
@@ -4719,7 +4767,7 @@ function bindControls(){
     pickWorld(id);
   });
   bindRowPicker();
-  bindLattice(); bindKit(); bindClay(); bindDungeon(); bindMath(); bindSeed(); bindFiles();
+  bindLattice(); bindKit(); bindClay(); bindDungeon(); bindMath(); bindGrammar(); bindSeed(); bindFiles();
   $('editToggle').addEventListener('click', e => { e.currentTarget.blur(); setEditMode(!edit.on); });
   $('placeWorld').addEventListener('change', e => { setEntry(e.currentTarget.value); e.currentTarget.blur(); });
   $('depth').addEventListener('change', () => {
@@ -5229,6 +5277,9 @@ function drawActors(M, planes, T, w, h, colorMode){
 let dirty = true, lastEye = [NaN, NaN, NaN], lastT = performance.now(), frameMs = 16, auto = true;
 const view = { culled: 0, instances: 0, triangles: 0, rayTriangle: false, marked: 0, drawn: 0, near: 1, clear: 0, depth: 0, voxels: 0, actors: 0,
                occluded: 0, occludedCubes: 0, queried: 0, nearEye: 0, occlPollMs: 0, occlRunMs: 0 };
+// The lod colour mode's palette. Past lod 23 the raster takes the last colour, as the
+// ray pass's clamp(rayHitLod, 0, 23) does: a grammar past D = 29 has lods above it
+// (docs/dive-alternatives.md, the deep-D measurement), and indexing past the end threw.
 const LOD_COLORS = Array.from({ length: 24 }, (_, l) => {
   const h = (l * 0.137 + 0.58) % 1, c = 0.5, x = c * (1 - Math.abs((h * 6) % 2 - 1)), m = 0.32;
   const k = Math.floor(h * 6);
@@ -5478,7 +5529,7 @@ function renderView(w, h, colorMode, timeIt = false, clear = [0.027, 0.027, 0.03
       gl.uniform3f(U.uOrigin, origin[0], origin[1], origin[2]);
       gl.uniform1f(U.uCellSize, e.cellSize);
       gl.uniform1ui(U.uOpenSides, open);
-      gl.uniform3fv(U.uLodColor, LOD_COLORS[d.lod]);
+      gl.uniform3fv(U.uLodColor, LOD_COLORS[Math.min(d.lod, LOD_COLORS.length - 1)]);
       gl.uniform3fv(U.uChunkColor, chunkColor(d));
       gl.uniform1i(U.uDrawIndex, view.drawn);
       view.drawList[view.drawn] = d.key;
@@ -6044,7 +6095,37 @@ window.streamSelftest = async function streamSelftest(opts = {}){
       await loadWorld(true);
       await run(`switch to grammar:${name}`, { until: isConverged });
       report.grammar[name] = look();
-    } }
+    }
+    // 12. Deep (findings Q16 (b), 2026-12-08): the twisting frame at D = 38 from the
+    // menu, the deepest it offers, drawn to rest from its opening view with every
+    // frame held to the invariants; B and C refused, each saying why.
+    const savedLook = state.grammarLook;
+    state.grammarLook = 'fixed';
+    state.world = 'grammar:frame10'; state.depth = 38; fillWorlds(); fillDepth();
+    let t1 = performance.now();
+    await loadWorld(true);
+    await run('switch to grammar:frame10 at D = 38', { until: isConverged });
+    const deep = report.grammar.deep = look();
+    deep.ms = Math.round(performance.now() - t1);
+    deep.label = $('depth').selectedOptions[0]?.textContent ?? null;
+    deep.edit = setEditMode(true) === true; deep.why = W.noEdit;
+    setWalk(true); deep.walk = walk.on; deep.walkNote = walk.note; setWalk(false);
+    deep.top = W.top;
+    // 13. The colour at every level (findings Q18 (b)): picked in the grammar's panel,
+    // the same world rebuilt with the eye kept, the look in the descriptor and the
+    // link, and the time to rest beside the gradient's (each colour word costs more).
+    const eye = cam.eye.slice(), root = W.root, built = W;
+    $('grammarLook').value = 'levels'; $('grammarLook').dispatchEvent(new Event('change'));
+    t1 = performance.now();
+    await run('the twisting frame at D = 38 in the levels colour', { until: () => W !== built && W.colour?.look === 'levels' && isConverged(), max: 6000 });
+    const lv = report.grammar.levels = { ...look(), ms: Math.round(performance.now() - t1), look: W.colour?.look ?? null, link: new URLSearchParams(location.search).get('grammarcolour'),
+                                         panel: !$('grammarCtl').hidden, info: $('grammarInfo').textContent, sameRoot: W.root === root, eyeKept: eye.every((v, a) => v === cam.eye[a]) };
+    // And back: the gradient's descriptor has no look, and the link loses it.
+    $('grammarLook').value = 'fixed'; $('grammarLook').dispatchEvent(new Event('change'));
+    const levelsW = W;
+    await run('the twisting frame back to the gradient', { until: () => W !== levelsW && isConverged(), max: 6000 });
+    lv.back = { colour: W.colour, link: new URLSearchParams(location.search).get('grammarcolour') };
+    state.grammarLook = savedLook; }
   report.glError = gl.getError();
   report.mode = pool.mode; report.completed = pool.completed; report.discarded = streamer.S.stats.discarded;
   report.gpu = { ...gpu };
@@ -9491,7 +9572,10 @@ window.mixedSelftest = async function mixedSelftest(opts = {}){
        of the three it is; and each still draws its voxels;
      - flat ground at D = 20 has both tools, and added to the shelf and opened
        from there it has both again, as every file does, and takes a sphere with
-       the world tool: the deepest parent there is;
+       the world tool;
+     - the twisting frame at D = 30, edit-core's MAX_D and the deepest parent there
+       is, takes a drop that reaches the frame and undoes; at D = 32 (findings Q16
+       (b)) it has no tool, and B says why;
      - the scatter (D = 9), the lattice stream.test.js pins and the D = 10 caves are
        views until B (step 5): then they're made real, id for id, with no chunk
        flushed, and the scatter and the caves take a drop that reaches the frame and
@@ -9533,13 +9617,17 @@ window.toolSelftest = async function toolSelftest(){
   // A sphere at ½ dropped where a ray straight down from above the middle lands (or a
   // third of the way out, for a torus), its flip, and undone back to the root it
   // started from.
-  const dropDown = async r => {
+  // `near`: a deep world's top is past the aim's reach, so the eye starts 64 voxels
+  // over the first surface straight down instead.
+  const dropDown = async (r, near = false) => {
     const root = W.root, c = W.side / 2;
     r.toScene = setTool('scene');           // a file opens in blocks (both tools); the rest have worlds alone
     setEntry(ids[0]); setTurn(0); setScale(-1); setGrid(1); setUnder(false);
     let a = null;
     for (const [dx, dz] of [[0, 0], [1, 0], [0, 1], [-1, 0], [0, -1]]){
       cam.eye = [c + dx * W.side / 3 + 0.5, W.side - 0.5, c + dz * W.side / 3 + 0.5]; cam.yaw = 0; cam.pitch = -1.5; dirty = true; edit.pointer = null;
+      const below = near ? pick(W.store, root, W.D, cam.eye, [0, -1, 0]) : null;
+      if (below && below.t > 64) cam.eye[1] -= Math.floor(below.t) - 64;
       if ((a = updateAim())?.drop) break;
     }
     r.aim = a?.drop ? a.drop.at : a?.why ?? null;
@@ -9631,6 +9719,13 @@ window.toolSelftest = async function toolSelftest(){
       state.math = mathDesc({ D: 9 });
       const m = report.math = await open('math:1', 9);
       await dropDown(m);
+      setEditMode(false);
+      // A grammar past the menu's old 20 (findings Q16 (b), 2026-12-08): at D = 30,
+      // edit-core's MAX_D and the deepest parent there is, the twisting frame takes a
+      // drop as at 12; at 32 it's for flying, and B says so.
+      await dropDown(report.grammar30 = await open('grammar:frame10', 30), true);
+      setEditMode(false);
+      report.grammar32 = await open('grammar:frame10', 32);
       setEditMode(false);
       await open('scatter:1', 9);
       setEditMode(false);

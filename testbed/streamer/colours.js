@@ -42,8 +42,12 @@
      { kind: 'grammar', name, D, c } a grammar world's (grammar-core.js,
                                   grammarColour): the gamut in the frame
                                   of the copy of side 2^c holding the
-                                  point, turned with it. The name is a
-                                  catalogue grammar's; nothing to rebuild
+                                  point, turned with it; with
+                                  look: 'levels' (findings Q18 (b)) a
+                                  gamut summed over every copy the point
+                                  is in, faded in by the sample's level.
+                                  The name is a catalogue grammar's;
+                                  nothing to rebuild
      { kind: 'baked', skin, words, bits }
                                   an imported asset's own colours
                                   (baked-core.js, createBaked): data, not a
