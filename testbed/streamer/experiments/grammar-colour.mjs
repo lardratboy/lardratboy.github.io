@@ -60,7 +60,7 @@
    solid voxels only, where a chain always exists. */
 import { writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { encodePng } from './mesh-asset.mjs';
 import { createStore, createCounts, applyG, INV, EMPTY, FULL } from '../dag-core.js';
 import { cellAttr } from '../chunk-core.js';
@@ -144,7 +144,7 @@ export function levelColour(name, D, look, { a = A, w0 = W0, w1 = W1 } = {}){
 
 /* A solid voxel's centre by a fixed walk down non-empty children, in float
    arithmetic (grammar-deep.mjs's solidAt, seed 7). */
-function solidAt(st, root, D, seed = 7){
+export function solidAt(st, root, D, seed = 7){
   let id = root, h = seed | 0;
   const v = [0, 0, 0];
   for (let k = D - 1; k >= 0; k--){
@@ -160,8 +160,9 @@ function solidAt(st, root, D, seed = 7){
 
 /* ---- one zoom: the box of side 2^s round P, from above ---------------------------
    Front to back by y, so a column's first cell is its top one; a node whose
-   footprint is all drawn is skipped. */
-function panel(world, field, P, s){
+   footprint is all drawn is skipped. Exported for row-levels.mjs, which is
+   why the run below only happens when this file is the one run. */
+export function panel(world, field, P, s){
   const { store, root, D, counts } = world, k = s - LOG_N, cs = 2 ** k, B = 2 ** s;
   const corner = P.map(p => Math.min(2 ** D - B, Math.max(0, Math.floor((p - B / 2) / cs) * cs)));
   const [bx, by, bz] = corner, rgb = new Uint8Array(N * N * 3), drawn = new Uint8Array(N * N), cells = [], plain = new Array(N * N).fill(null);
@@ -220,6 +221,8 @@ function panel(world, field, P, s){
 }
 
 const fmt = v => v === null ? '–' : v.toFixed(1);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+function main(){
 console.log(`A = ${A} (each level's amplitude), faded in from copies 2^${W0} cells across (none) to 2^${W1} (all), ${N}² pixels a zoom\n`);
 for (const name of ONLY) for (const D of DS){
   const store = createStore(), b = G.buildGrammar(store, G.grammarByName(name), D), counts = createCounts(store);
@@ -282,4 +285,5 @@ for (const name of ONLY) for (const D of DS){
   }
   const file = join(ROOT, 'docs', 'images', `grammar-colour-${name}-d${D}${PAGE ? '-page' : ''}.png`);
   if (PICS){ writeFileSync(file, encodePng(stripW, N * row, strip)); console.log(`wrote ${file}\n`); }
+}
 }

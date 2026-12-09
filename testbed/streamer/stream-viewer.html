@@ -56,6 +56,7 @@
   #kitInfo .warn{ color:#d08a5a; }
   #mathCtl{ border-left:2px solid rgba(255,255,255,.08); padding-left:8px; margin:4px 0; }
   #grammarCtl{ border-left:2px solid rgba(255,255,255,.08); padding-left:8px; margin:4px 0; }
+  #rowCtl{ border-left:2px solid rgba(255,255,255,.08); padding-left:8px; margin:4px 0; }
   #mathInfo{ color:#4e4e5e; white-space:pre-wrap; max-width:320px; }
   /* The build toast (docs/lattice3d-plan.md): what is being built, and how
      far along, while the old world keeps drawing. */
@@ -193,6 +194,10 @@
     <label>colour <select id="grammarLook"><option value="fixed">one gradient over the root's 4³ cells</option><option value="levels">a gamut at every level</option></select></label>
     <div id="grammarInfo"></div>
   </div>
+  <div id="rowCtl" hidden>
+    <label>colour <select id="rowLook"><option value="fixed">one gradient over the world</option><option value="levels">a gamut at every level</option></select></label>
+    <div id="rowInfo"></div>
+  </div>
   <div id="clayCtl" hidden>
     <label>lump <select id="clayLump"></select></label>
     <label>shape <select id="clayShape"><option value="ball">a ball</option><option value="block">a block</option></select></label>
@@ -272,6 +277,7 @@ drop .vdag files anywhere to open them</pre></section>
 ?world=math:&lt;seed&gt;&amp;depth=9..12&amp;math=repeat,rMin,rMax   (repeat 1, 2 or 4)
 ?world=grammar:flake|flakecube|frame|frame10|sponge56|twist&amp;depth=8..38   (even D but the flake's to 20; flying only past 30)
 ?grammarcolour=levels   a grammar's colour at every level (the gamut, varied however deep)
+?rowcolour=levels   a testbed row's colour at every level (the same, over its 4^k blocks)
 ?world=universe:&lt;seed&gt;   kits, cities and the scatter on one plane   ?tint=0 no tint far off
 ?hud=1 opens with the panels   ?wire=1 with the wireframe   ?walk=1 walking
 ?quiet draws once converged   ?selftest runs streamSelftest()
@@ -1586,6 +1592,10 @@ state.dungeon = (() => {
    ?grammarcolour=levels, the gamut at every level, which stays varied however deep
    you go and costs 6 to 25× more a colour sample (grammar-core's LEVELS). */
 state.grammarLook = params.get('grammarcolour') === 'levels' ? 'levels' : 'fixed';
+/* A testbed row's colour (docs/row-levels-log.md, 2026-12-08): the one gradient by
+   default, or ?rowcolour=levels, the grammar's levels colour over the row's copies,
+   its aligned 4^k blocks (colours.js's rowLevels). Kept from row to row. */
+state.rowLook = params.get('rowcolour') === 'levels' ? 'levels' : 'fixed';
 /* The math world (docs/math-world.md): the seed is the world id's and the depth the
    depth menu's, as the scatter's; ?math=repeat,rMin,rMax holds the rest. */
 state.math = (() => {
@@ -1873,6 +1883,8 @@ function fillDepth(){
   $('mathCtl').hidden = !isMath(state.world);
   $('grammarCtl').hidden = !isGrammar(state.world);
   if (isGrammar(state.world)) fillGrammar();
+  $('rowCtl').hidden = !isRow(state.world);
+  if (isRow(state.world)) fillRowLook();
   // The world tool is every named world's with a real store (takesWorlds), and clay's,
   // which has blocks too (onelog-plan Q1).
   $('editL').hidden = !isClay(state.world) && !takesWorlds(state.world);
@@ -1937,6 +1949,21 @@ function bindGrammar(){
     state.grammarLook = $('grammarLook').value === 'levels' ? 'levels' : 'fixed';
     fillGrammar();
     loadWorld('keep').catch(e => console.error('grammar build failed', e));
+  });
+}
+/* ---- a testbed row's colour (docs/row-levels-log.md) ---------------------------
+   As the grammar's: a new look rebuilds the world (milliseconds) and keeps the eye. */
+function fillRowLook(){
+  $('rowLook').value = state.rowLook;
+  $('rowInfo').textContent = state.rowLook === 'levels'
+    ? 'varied at every scale; it changes with the lod, and a chunk takes about a tenth longer to colour'
+    : 'one gradient over the world: zoomed in, one hue';
+}
+function bindRowLook(){
+  $('rowLook').addEventListener('change', () => {
+    state.rowLook = $('rowLook').value === 'levels' ? 'levels' : 'fixed';
+    fillRowLook();
+    loadWorld('keep').catch(e => console.error('row build failed', e));
   });
 }
 function bindMath(){
@@ -2186,7 +2213,8 @@ function sourceOf(){
            lattice: isLattice(state.world) ? latticeParam(state.lattice) : null, kit: isKit(state.world) ? kitParam(state.kit) : null,
            clay: isClay(state.world) ? clayParam(state.clay) : null, dungeon: isDungeon(state.world) ? dungeonParam(state.dungeon) : null,
            math: isMath(state.world) ? mathParam(state.math) : null,
-           grammarcolour: isGrammar(state.world) && state.grammarLook !== 'fixed' ? state.grammarLook : null };
+           grammarcolour: isGrammar(state.world) && state.grammarLook !== 'fixed' ? state.grammarLook : null,
+           rowcolour: isRow(state.world) && state.rowLook !== 'fixed' ? state.rowLook : null };
 }
 const colourNote = status => ({
   same: 'colour as written',
@@ -2410,6 +2438,7 @@ function goToSource(src){
     if (src.clay) state.clay = clayFromParam(src.clay);
     if (src.dungeon) state.dungeon = dungeonFromParam(src.dungeon, seedOf(id));
     if (isGrammar(id)) state.grammarLook = src.grammarcolour === 'levels' ? 'levels' : 'fixed';
+    if (isRow(id)) state.rowLook = src.rowcolour === 'levels' ? 'levels' : 'fixed';
   } catch { /* a link that no longer parses: the current controls stand */ }
 }
 function removeFromShelf(){
@@ -2854,7 +2883,8 @@ async function buildWorld(signal, gen){
     const row = ROWS[+state.world.slice(4)], a = automatonOf(CORE, row.cfgFor(state.depth));
     ({ root, D } = store.fromRadix4(state.depth, a.start, a.step, a.accept, a.keyOf));
     label = `${AXIS_NAMES[row.axis]}: ${row.label} ${row.depth === '-' ? '' : row.depth}`;
-    colour = { kind: 'row', D };
+    // The default look's descriptor has no look, so its files and prints are what they were.
+    colour = state.rowLook === 'levels' ? { kind: 'row', D, look: 'levels' } : { kind: 'row', D };
     // A row takes worlds as a shape does (step 4): fromRadix4 built it here, in a real store.
     shaped = true;
   } else {
@@ -4719,7 +4749,7 @@ function saveView(){
   const q = new URLSearchParams(location.search);
   // A shelf world's link is what it was built from: a link can't hold the file.
   const src = sourceOf();
-  for (const [k, v] of [['world', src?.world], ['depth', src?.depth], ['lattice', src?.lattice], ['kit', src?.kit], ['clay', src?.clay], ['dungeon', src?.dungeon], ['math', src?.math], ['grammarcolour', src?.grammarcolour]])
+  for (const [k, v] of [['world', src?.world], ['depth', src?.depth], ['lattice', src?.lattice], ['kit', src?.kit], ['clay', src?.clay], ['dungeon', src?.dungeon], ['math', src?.math], ['grammarcolour', src?.grammarcolour], ['rowcolour', src?.rowcolour]])
     if (v == null) q.delete(k); else q.set(k, v);
   // The endless lattice's eye is in its window's coordinates: a link holds it absolute (step 5).
   q.set('eye', absoluteEye().map(v => Math.round(v)).join(','));
@@ -4767,7 +4797,7 @@ function bindControls(){
     pickWorld(id);
   });
   bindRowPicker();
-  bindLattice(); bindKit(); bindClay(); bindDungeon(); bindMath(); bindGrammar(); bindSeed(); bindFiles();
+  bindLattice(); bindKit(); bindClay(); bindDungeon(); bindMath(); bindGrammar(); bindRowLook(); bindSeed(); bindFiles();
   $('editToggle').addEventListener('click', e => { e.currentTarget.blur(); setEditMode(!edit.on); });
   $('placeWorld').addEventListener('change', e => { setEntry(e.currentTarget.value); e.currentTarget.blur(); });
   $('depth').addEventListener('change', () => {
@@ -6126,6 +6156,32 @@ window.streamSelftest = async function streamSelftest(opts = {}){
     await run('the twisting frame back to the gradient', { until: () => W !== levelsW && isConverged(), max: 6000 });
     lv.back = { colour: W.colour, link: new URLSearchParams(location.search).get('grammarcolour') };
     state.grammarLook = savedLook; }
+  // 14. A testbed row's colour at every level (docs/row-levels-log.md): picked in the
+  // row's panel, the same world rebuilt with the eye kept, the look in the descriptor
+  // and the link; kept when another row is picked; and back to the gradient.
+  { const savedLook = state.rowLook;
+    state.rowLook = 'fixed';
+    state.world = 'row:146'; state.depth = 7; fillWorlds(); fillDepth();
+    await loadWorld(true);
+    await run('row 146 in the gradient', { until: isConverged });
+    const look = () => ({ world: state.world, D: W.D, colour: W.colour, link: new URLSearchParams(location.search).get('rowcolour'),
+                          panel: !$('rowCtl').hidden, info: $('rowInfo').textContent,
+                          words: [...streamer.S.cache.values()].reduce((a, e) => a + (e.words || 0), 0) });
+    const fixed = look(), eye = cam.eye.slice(), root = W.root, built = W;
+    $('rowLook').value = 'levels'; $('rowLook').dispatchEvent(new Event('change'));
+    const t1 = performance.now();
+    await run('row 146 in the levels colour', { until: () => W !== built && W.colour?.look === 'levels' && isConverged(), max: 6000 });
+    const levels = { ...look(), ms: Math.round(performance.now() - t1), sameRoot: W.root === root, eyeKept: eye.every((v, a) => v === cam.eye[a]) };
+    // Another row keeps the look.
+    state.world = 'row:142'; fillWorlds(); fillDepth();
+    await loadWorld(true);
+    await run('row 142 in the levels colour', { until: isConverged });
+    const other = look();
+    $('rowLook').value = 'fixed'; $('rowLook').dispatchEvent(new Event('change'));
+    const levelsW = W;
+    await run('row 142 back to the gradient', { until: () => W !== levelsW && isConverged(), max: 6000 });
+    report.rowLevels = { fixed, levels, other, back: look() };
+    state.rowLook = savedLook; }
   report.glError = gl.getError();
   report.mode = pool.mode; report.completed = pool.completed; report.discarded = streamer.S.stats.discarded;
   report.gpu = { ...gpu };
