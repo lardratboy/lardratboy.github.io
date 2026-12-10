@@ -170,25 +170,42 @@ export function createOcclusion({ revisit = OCCLUSION.REVISIT } = {}){
    can read up to half a unit nearer than it is: `margin` (2 units) covers
    it. A corner nearer than the near plane, or behind the eye, means the
    box may cross the near plane and its projection is unbounded: visible.
-   M is viewProj's column-major matrix; box [x, y, z, side], eye-relative. */
+   M is viewProj's column-major matrix; box [x, y, z, side], eye-relative.
+
+   With `reversed` (the viewer's reversed Z, docs/depth-precision.md §7) M's
+   z runs from 1 at the near plane to 0 at the far one, with no remapping
+   from −1…1, nearer is larger, and the farthest depth in a tile is its
+   least. `tiles` then holds those least depths as floats (a Float32Array,
+   the depth target's own bits), since 24 integer bits would round every
+   far tile to 0, and `margin` is relative (2^-16 by default): the GPU's
+   float32 depth and this float64 projection of the same corner differ by a
+   few units in the last place. */
 export const DEPTH_MAX = 16777215;
-export function hiddenByTiles(M, box, tiles, { w, h, tile, near, margin = 2 }){
+export const REVERSED_MARGIN = 2 ** -16;
+export function hiddenByTiles(M, box, tiles, { w, h, tile, near, reversed = false, margin = reversed ? REVERSED_MARGIN : 2 }){
   const tw = Math.ceil(w / tile), th = Math.ceil(h / tile);
-  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, zMin = Infinity;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, zMin = Infinity, zMax = -Infinity;
   for (let i = 0; i < 8; i++){
     const x = box[0] + (i & 1 ? box[3] : 0), y = box[1] + (i & 2 ? box[3] : 0), z = box[2] + (i & 4 ? box[3] : 0);
     const cw = M[3] * x + M[7] * y + M[11] * z + M[15];
     if (!(cw > near)) return false;
     const sx = ((M[0] * x + M[4] * y + M[8] * z + M[12]) / cw * 0.5 + 0.5) * w;
     const sy = ((M[1] * x + M[5] * y + M[9] * z + M[13]) / cw * 0.5 + 0.5) * h;
-    const sz = (M[2] * x + M[6] * y + M[10] * z + M[14]) / cw * 0.5 + 0.5;
+    const nz = (M[2] * x + M[6] * y + M[10] * z + M[14]) / cw, sz = reversed ? nz : nz * 0.5 + 0.5;
     if (sx < x0) x0 = sx; if (sx > x1) x1 = sx;
     if (sy < y0) y0 = sy; if (sy > y1) y1 = sy;
-    if (sz < zMin) zMin = sz;
+    if (sz < zMin) zMin = sz; if (sz > zMax) zMax = sz;
   }
   const tx0 = Math.max(0, Math.floor(x0 / tile)), tx1 = Math.min(tw - 1, Math.floor(x1 / tile));
   const ty0 = Math.max(0, Math.floor(y0 / tile)), ty1 = Math.min(th - 1, Math.floor(y1 / tile));
   if (tx0 > tx1 || ty0 > ty1) return false;              // off screen: not this test's to say
+  if (reversed){
+    // The box's nearest corner has the largest depth; hidden only past every tile's least, clearly.
+    const zBox = zMax * (1 + margin);
+    for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++)
+      if (!(tiles[ty * tw + tx] > zBox)) return false;
+    return true;
+  }
   const kBox = zMin * DEPTH_MAX;
   for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++)
     if (tiles[ty * tw + tx] + margin >= kBox) return false;
