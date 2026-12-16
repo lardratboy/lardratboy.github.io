@@ -51,19 +51,26 @@
 
    The file. One mesh, one primitive, one material, no extensions (glTF 2.0
    core only): POSITION in cells (float32), NORMAL (float32), COLOR_0 linear
-   as unsigned short normalized VEC4 (the words are sRGB, and an 8-bit
-   linear channel would merge the six-bit dark steps), indices uint16 when
-   they fit, else uint32. The node's scale makes cells metres (`voxel`
+   as float32 VEC3 (the words are sRGB, and an 8-bit linear channel would
+   merge the six-bit dark steps), indices uint16 when they fit, else
+   uint32. Until 2026-12-15 COLOR_0 was unsigned short normalized VEC4:
+   MeshLab 2025.07's glTF loader copies an integer colour channel into a
+   byte unscaled (it ignores `normalized`), so those files' colours were
+   noise there; it scales a float by 255 (docs/export.md §9, and sol-v4's
+   tower export hit it first, docs/tower-glb-log.md §5). MeshLab applies
+   no gamma, so it shows the linear colour darker; linear is the spec's,
+   and Blender and three.js show it as the viewer does. The node's scale makes cells metres (`voxel`
    metres a voxel, 2^lod voxels a cell) and its translation centres the
    content's box in x and z and stands it on y = 0. Without a colour field
    there is no COLOR_0 and the material is a grey (`GREY`). The material is
    rough and not metallic: glTF's default material is fully metallic, which
    draws vertex colours nearly black. Four vertices a quad, since a cube's
-   faces don't share normals: 32 bytes a vertex, 6 or 3 index words a quad.
+   faces don't share normals: 36 bytes a vertex, 6 or 3 index words a quad.
 
    Size. 16 million coloured quads (the page's top limit, asked for
-   2026-11-20) is 2.43 GB, and a .glb's lengths are uint32, so 4 GB (about
-   28 million) is the ceiling, refused before a byte is made. Below it the
+   2026-11-20) is 2.69 GB (2.43 GB while COLOR_0 was 16-bit), and a .glb's
+   lengths are uint32, so 4 GB (about 25 million) is the ceiling, refused
+   before a byte is made. Below it the
    trap was holding the file: whole vertex arrays and then one buffer of the
    file's size were 5 GB at 16 million. glbParts yields the file a slice of
    quads at a time instead, and the page's worker folds the slices into a
@@ -262,20 +269,19 @@ export function surfaceMesh(world, opts = {}){
 }
 
 /* ---- vertices ---------------------------------------------------------------------------
-   An sRGB channel to linear, as unsigned short normalized: six-bit words
-   (c / 63, GLSL_ATTR's attrColour), eight-bit ones (c / 255), and the gamut
-   (a corner's place over the world's side, as the viewer's colour mode 3:
+   An sRGB channel to linear, as float32: six-bit words (c / 63,
+   GLSL_ATTR's attrColour), eight-bit ones (c / 255), and the gamut (a
+   corner's place over the world's side, as the viewer's colour mode 3:
    vGamut is the position over W.side, read as the colour shown). */
 export const srgbToLinear = s => s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-const linear16 = s => Math.round(65535 * srgbToLinear(s));
-export const LINEAR16 = Uint16Array.from({ length: 64 }, (_, c) => Math.round(65535 * srgbToLinear(c / 63)));
-export const LINEAR16_8 = Uint16Array.from({ length: 256 }, (_, c) => linear16(c / 255));
+export const LINEAR_6 = Float32Array.from({ length: 64 }, (_, c) => srgbToLinear(c / 63));
+export const LINEAR_8 = Float32Array.from({ length: 256 }, (_, c) => srgbToLinear(c / 255));
 const GAMUT_TABLES = new Map();
 function gamutOf(mesh){
   const N = 2 ** (mesh.D - mesh.lod);
-  if (N > 65536) return p => linear16(Math.min(1, p / N));
+  if (N > 65536) return p => srgbToLinear(Math.min(1, p / N));
   let t = GAMUT_TABLES.get(N);
-  if (!t){ t = Uint16Array.from({ length: N + 1 }, (_, p) => linear16(p / N)); GAMUT_TABLES.set(N, t); }
+  if (!t){ t = Float32Array.from({ length: N + 1 }, (_, p) => srgbToLinear(p / N)); GAMUT_TABLES.set(N, t); }
   return p => t[p];
 }
 
@@ -286,17 +292,21 @@ function gamutOf(mesh){
    at a time; indices count from the first vertex of the whole mesh.
    (export/index.html draws the same corners in its vertex shader.) */
 const cornersOf = (neg, u0, v0, u1, v1) => neg ? [u0, v0, u0, v1, u1, v1, u1, v0] : [u0, v0, u1, v0, u1, v1, u0, v1];
-const wideOf = quads => 4 * quads > 65536;
+// uint32 past 65,535 vertices: glTF forbids an index type's largest value
+// (primitive restart), so uint16 holds 65,535 vertices, not 65,536 (until
+// 2026-12-15 a mesh of exactly 16,384 quads wrote index 65,535).
+const wideOf = quads => 4 * quads > 65535;
 function positionsOf(mesh, q0, q1, gamut = null){
-  const d = mesh.data, out = gamut ? new Uint16Array(16 * (q1 - q0)) : new Float32Array(12 * (q1 - q0)), P = [0, 0, 0];
+  const d = mesh.data, out = new Float32Array(12 * (q1 - q0)), P = [0, 0, 0];
   for (let q = q0; q < q1; q++){
     const o = QUAD_WORDS * q, b = d[o], a = b >> 1, ua = (a + 1) % 3, va = (a + 2) % 3;
     P[a] = d[o + 1];
     const corners = cornersOf(b & 1, d[o + 2], d[o + 3], d[o + 4], d[o + 5]);
     for (let k = 0; k < 4; k++){
       P[ua] = corners[2 * k]; P[va] = corners[2 * k + 1];
-      if (gamut){ const c = 16 * (q - q0) + 4 * k; out[c] = gamut(P[0]); out[c + 1] = gamut(P[1]); out[c + 2] = gamut(P[2]); out[c + 3] = 65535; }
-      else { const p = 12 * (q - q0) + 3 * k; out[p] = P[0]; out[p + 1] = P[1]; out[p + 2] = P[2]; }
+      const p = 12 * (q - q0) + 3 * k;
+      if (gamut){ out[p] = gamut(P[0]); out[p + 1] = gamut(P[1]); out[p + 2] = gamut(P[2]); }
+      else { out[p] = P[0]; out[p + 1] = P[1]; out[p + 2] = P[2]; }
     }
   }
   return out;
@@ -311,13 +321,13 @@ function normalsOf(mesh, q0, q1){
 }
 function coloursOf(mesh, q0, q1){
   if (mesh.gamut) return positionsOf(mesh, q0, q1, gamutOf(mesh));
-  const out = new Uint16Array(16 * (q1 - q0)), eight = mesh.bits === 8;
+  const out = new Float32Array(12 * (q1 - q0)), eight = mesh.bits === 8;
   for (let q = q0; q < q1; q++){
     const w = mesh.words[q];
-    const r = eight ? LINEAR16_8[w & 255] : LINEAR16[w >>> R_SHIFT & 63];
-    const g = eight ? LINEAR16_8[w >> 8 & 255] : LINEAR16[w >>> G_SHIFT & 63];
-    const bl = eight ? LINEAR16_8[w >> 16 & 255] : LINEAR16[w >>> B_SHIFT & 63];
-    for (let k = 0; k < 4; k++){ const c = 16 * (q - q0) + 4 * k; out[c] = r; out[c + 1] = g; out[c + 2] = bl; out[c + 3] = 65535; }
+    const r = eight ? LINEAR_8[w & 255] : LINEAR_6[w >>> R_SHIFT & 63];
+    const g = eight ? LINEAR_8[w >> 8 & 255] : LINEAR_6[w >>> G_SHIFT & 63];
+    const bl = eight ? LINEAR_8[w >> 16 & 255] : LINEAR_6[w >>> B_SHIFT & 63];
+    for (let k = 0; k < 4; k++){ const c = 12 * (q - q0) + 3 * k; out[c] = r; out[c + 1] = g; out[c + 2] = bl; }
   }
   return out;
 }
@@ -337,7 +347,7 @@ export function vertexArrays(mesh){
 /* ---- the .glb ---------------------------------------------------------------------------
    Its size, before it's written (the page's table): the binary chunk exactly,
    plus ~1.5 KB of JSON. */
-export const binBytesOf = (quads, coloured, normals = true) => quads * (4 * ((coloured ? 32 : 24) - (normals ? 0 : 12)) + (wideOf(quads) ? 24 : 12));
+export const binBytesOf = (quads, coloured, normals = true) => quads * (4 * ((coloured ? 36 : 24) - (normals ? 0 : 12)) + (wideOf(quads) ? 24 : 12));
 
 /* Where the node puts the cells: `voxel` metres a voxel. */
 export function placementOf(mesh, voxel = 0.01){
@@ -356,7 +366,7 @@ export function placementOf(mesh, voxel = 0.01){
    `normals: false` leaves NORMAL out (asked for 2026-11-20, docs/export.md
    §8): glTF says a primitive without it gets flat normals from its reader,
    and with four vertices a quad flat is the only kind there is, so the
-   file means the same, 12 bytes a vertex smaller (2.4 GB to 1.66 GB at 16
+   file means the same, 12 bytes a vertex smaller (2.69 GB to 1.92 GB at 16
    million coloured quads). Whether a reader does as the spec says is the
    reader's; Blender 4.0.1 does (§8). */
 const pad4 = n => (n + 3) & ~3;
@@ -366,7 +376,7 @@ export function glbParts(mesh, { name = 'world', voxel = 0.01, extras = {}, slic
   if (!(voxel > 0 && Number.isFinite(voxel))) throw new Error(`writeGlb: a voxel must be a positive size in metres, not ${voxel}`);
   const n = 4 * mesh.quads, Q = mesh.quads, wide = wideOf(Q);
   // Each view: its byte length and the function making a slice of it.
-  const views = [[12 * n, positionsOf], ...(normals ? [[12 * n, normalsOf]] : []), ...(mesh.coloured ? [[8 * n, coloursOf]] : []), [(wide ? 4 : 2) * 6 * Q, indicesOf]];
+  const views = [[12 * n, positionsOf], ...(normals ? [[12 * n, normalsOf]] : []), ...(mesh.coloured ? [[12 * n, coloursOf]] : []), [(wide ? 4 : 2) * 6 * Q, indicesOf]];
   const bufferViews = [];
   let length = 0;
   for (const [i, [bytes]] of views.entries()){
@@ -376,7 +386,7 @@ export function glbParts(mesh, { name = 'world', voxel = 0.01, extras = {}, slic
   const b = mesh.box, accessors = [{ bufferView: 0, componentType: 5126, count: n, type: 'VEC3', min: [b[0], b[1], b[2]], max: [b[3], b[4], b[5]] }];
   const attributes = { POSITION: 0 };
   if (normals){ attributes.NORMAL = accessors.length; accessors.push({ bufferView: accessors.length, componentType: 5126, count: n, type: 'VEC3' }); }
-  if (mesh.coloured){ attributes.COLOR_0 = accessors.length; accessors.push({ bufferView: accessors.length, componentType: 5123, normalized: true, count: n, type: 'VEC4' }); }
+  if (mesh.coloured){ attributes.COLOR_0 = accessors.length; accessors.push({ bufferView: accessors.length, componentType: 5126, count: n, type: 'VEC3' }); }
   const indexAccessor = accessors.length;
   accessors.push({ bufferView: views.length - 1, componentType: wide ? 5125 : 5123, count: 6 * Q, type: 'SCALAR' });
   const at = placementOf(mesh, voxel), title = String(name);
