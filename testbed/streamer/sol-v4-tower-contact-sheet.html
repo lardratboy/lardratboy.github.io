@@ -1318,11 +1318,29 @@ const OBJ_FACES = [
   { d:[0,0, 1], n:5, v:[[1,0,1],[1,1,1],[0,1,1],[0,0,1]] },
   { d:[0,0,-1], n:6, v:[[0,0,0],[0,1,0],[1,1,0],[1,0,0]] }
 ];
+/* The exposed faces of a tower, shared by both exports: each voxel face
+   whose neighbour across it is empty or outside the cube, packed as
+   voxel * 6 + face (OBJ_FACES's index), in enumerateVoxels' order.     */
+function exposedFaces(E){
+  const S = E.S, xyz = E.xyz, occ = new Set();
+  for (let i = 0; i < xyz.length; i += 3) occ.add(xyz[i] + S * (xyz[i+1] + S * xyz[i+2]));
+  const shown = (i, f) => {
+    const nx = xyz[i] + f.d[0], ny = xyz[i+1] + f.d[1], nz = xyz[i+2] + f.d[2];
+    return !(nx >= 0 && nx < S && ny >= 0 && ny < S && nz >= 0 && nz < S && occ.has(nx + S * (ny + S * nz)));
+  };
+  let n = 0;
+  for (let i = 0; i < xyz.length; i += 3) for (const f of OBJ_FACES) if (shown(i, f)) n++;
+  const out = new Uint32Array(n);
+  n = 0;
+  for (let i = 0; i < xyz.length; i += 3)
+    for (let fi = 0; fi < 6; fi++) if (shown(i, OBJ_FACES[fi])) out[n++] = (i / 3) * 6 + fi;
+  return out;
+}
+
 function encodeOBJ(rules, L, headerLines, cap){
   const E = enumerateVoxels(rules, L, cap);
   if (E.overflow) return null;
-  const S = E.S, xyz = E.xyz, occ = new Set();
-  for (let i = 0; i < xyz.length; i += 3) occ.add(xyz[i] + S * (xyz[i+1] + S * xyz[i+2]));
+  const S = E.S, xyz = E.xyz, faces = exposedFaces(E);
 
   /* Colour rides on each vertex as "v x y z r g b" (the extension MeshLab,
      Blender and most viewers read), and it is the page's gamut: colorize()
@@ -1339,23 +1357,130 @@ function encodeOBJ(rules, L, headerLines, cap){
     "vn  0.0000  0.0000  1.0000", "vn  0.0000  0.0000 -1.0000", ""
   ]);
   const k = 2 / S;
-  let vi = 1, quads = 0;
-  for (let i = 0; i < xyz.length; i += 3){
+  let vi = 1;
+  for (const p of faces){
+    const i = 3 * Math.floor(p / 6), f = OBJ_FACES[p % 6];
     const x = xyz[i], y = xyz[i+1], z = xyz[i+2];
-    for (const f of OBJ_FACES){
-      const nx = x + f.d[0], ny = y + f.d[1], nz = z + f.d[2];
-      if (nx >= 0 && nx < S && ny >= 0 && ny < S && nz >= 0 && nz < S &&
-          occ.has(nx + S * (ny + S * nz))) continue;
-      for (const vt of f.v){
-        const px = (x + vt[0]) * k - 1, py = (y + vt[1]) * k - 1, pz = (z + vt[2]) * k - 1;
-        lines.push(`v ${px.toFixed(5)} ${py.toFixed(5)} ${pz.toFixed(5)} ` +
-                   `${((px + 1) / 2).toFixed(5)} ${((py + 1) / 2).toFixed(5)} ${((pz + 1) / 2).toFixed(5)}`);
+    for (const vt of f.v){
+      const px = (x + vt[0]) * k - 1, py = (y + vt[1]) * k - 1, pz = (z + vt[2]) * k - 1;
+      lines.push(`v ${px.toFixed(5)} ${py.toFixed(5)} ${pz.toFixed(5)} ` +
+                 `${((px + 1) / 2).toFixed(5)} ${((py + 1) / 2).toFixed(5)} ${((pz + 1) / 2).toFixed(5)}`);
+    }
+    lines.push(`f ${vi}//${f.n} ${vi+1}//${f.n} ${vi+2}//${f.n} ${vi+3}//${f.n}`);
+    vi += 4;
+  }
+  return { text: lines.join("\n"), quads: faces.length, voxels: xyz.length / 3 };
+}
+
+/* ---- .glb: the same quads as a glTF binary (asked for 2026-12-15) --------
+   The OBJ is text and writes four fresh vertices a quad; a .glb holds the
+   same surface in binary, and shares vertices, so it is 3-9x smaller
+   (docs/tower-glb-log.md: S6:diag-6 at L3 is 14.8 MB of OBJ, 5.8 MB or
+   1.7 MB of .glb). glTF 2.0 core only, no extensions, the way export/'s
+   writer is (export/export-core.js, which this page can't import: it is a
+   module over the DAG, this a classic script over a rule stack).
+
+   Two forms (GLB_FORMS, the page's m key):
+     shared + normals  a vertex per corner and face direction, with NORMAL:
+                       flat cubes in every reader, MeshLab included.
+     smallest          a vertex per corner, no NORMAL. glTF says a reader
+                       MUST then make flat normals; three.js and Blender do
+                       (docs/export.md §8), a reader that smooths shared
+                       corners instead shades the cubes soft.
+   Sharing corners is free for the colour: the gamut is a function of the
+   position alone, so every face meeting at a corner wants the same one.
+
+   POSITION is the corner's grid coordinate, an integer to S = 4^L, so
+   float32 holds it exactly; the node's scale 2/S and translation -1 put
+   the tower in [-1,1] as the OBJ has it. COLOR_0 is glTF's linear colour,
+   the gamut (grid / S, the sRGB value the page shows) taken to linear, as
+   float32 VEC3 (12 bytes, so a multiple of 4 as a vertex attribute must
+   be). Not unsigned short normalized, export/'s type, which was the first
+   try: MeshLab 2025.07's loader copies an integer channel into a byte
+   without scaling, so 0-65535 wrapped into noise; it scales a float by
+   255. And eight linear bits would merge the dark end's steps. MeshLab
+   applies no gamma, so it shows this linear colour darker than the page;
+   you chose linear anyway, the spec's and Blender's and three.js's
+   reading (docs/tower-glb-log.md §5). Triangles 0 1 2 and
+   0 2 3 of OBJ_FACES's corners, which wind counter-clockwise seen from
+   outside. Indices are uint16 while every index is below 65535: glTF
+   forbids the type's largest value in an index (primitive restart).     */
+const GLB_FORMS = ["shared + normals", "smallest"];
+const srgbToLinear = c => c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+function encodeGLB(rules, L, opts){
+  const { normals = true, cap = Infinity, name = "tower", extras = {} } = opts || {};
+  const E = enumerateVoxels(rules, L, cap);
+  if (E.overflow) return null;
+  const S = E.S, G = S + 1, xyz = E.xyz, faces = exposedFaces(E), Q = faces.length;
+  if (!Q) return { bytes: null, quads: 0, voxels: 0, vertices: 0, normals };
+  const lin = Float32Array.from({ length: G }, (_, p) => srgbToLinear(p / S));
+  // Worst case four new vertices a quad; trimmed to the real count below.
+  const pos = new Float32Array(12 * Q), nrm = normals ? new Float32Array(12 * Q) : null;
+  const col = new Float32Array(12 * Q), corner = new Uint32Array(4 * Q), index = new Map();
+  let nv = 0;
+  for (let q = 0; q < Q; q++){
+    const i = 3 * Math.floor(faces[q] / 6), fi = faces[q] % 6, f = OBJ_FACES[fi];
+    for (let c = 0; c < 4; c++){
+      const gx = xyz[i] + f.v[c][0], gy = xyz[i+1] + f.v[c][1], gz = xyz[i+2] + f.v[c][2];
+      const key = (gx + G * (gy + G * gz)) * (normals ? 6 : 1) + (normals ? fi : 0);
+      let v = index.get(key);
+      if (v === undefined){
+        v = nv++; index.set(key, v);
+        pos[3*v] = gx; pos[3*v+1] = gy; pos[3*v+2] = gz;
+        if (normals){ nrm[3*v] = f.d[0]; nrm[3*v+1] = f.d[1]; nrm[3*v+2] = f.d[2]; }
+        col[3*v] = lin[gx]; col[3*v+1] = lin[gy]; col[3*v+2] = lin[gz];
       }
-      lines.push(`f ${vi}//${f.n} ${vi+1}//${f.n} ${vi+2}//${f.n} ${vi+3}//${f.n}`);
-      vi += 4; quads++;
+      corner[4*q + c] = v;
     }
   }
-  return { text: lines.join("\n"), quads, voxels: xyz.length / 3 };
+  const wide = nv > 65535, idx = wide ? new Uint32Array(6 * Q) : new Uint16Array(6 * Q);
+  for (let q = 0; q < Q; q++){
+    const a = corner[4*q], b = corner[4*q+1], c = corner[4*q+2], d = corner[4*q+3];
+    idx.set([a, b, c, a, c, d], 6 * q);
+  }
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let v = 0; v < nv; v++) for (let a = 0; a < 3; a++){
+    const p = pos[3*v + a]; if (p < lo[a]) lo[a] = p; if (p > hi[a]) hi[a] = p;
+  }
+  const arrays = [pos.subarray(0, 3 * nv)];
+  if (normals) arrays.push(nrm.subarray(0, 3 * nv));
+  arrays.push(col.subarray(0, 3 * nv), idx);
+  const pad4 = n => (n + 3) & ~3, bufferViews = [];
+  let binLen = 0;
+  arrays.forEach((a, k) => {
+    bufferViews.push({ buffer: 0, byteOffset: binLen, byteLength: a.byteLength, target: k === arrays.length - 1 ? 34963 : 34962 });
+    binLen += pad4(a.byteLength);
+  });
+  const accessors = [{ bufferView: 0, componentType: 5126, count: nv, type: "VEC3", min: lo, max: hi }];
+  const attributes = { POSITION: 0 };
+  if (normals){ attributes.NORMAL = 1; accessors.push({ bufferView: 1, componentType: 5126, count: nv, type: "VEC3" }); }
+  attributes.COLOR_0 = accessors.length;
+  accessors.push({ bufferView: accessors.length, componentType: 5126, count: nv, type: "VEC3" });
+  accessors.push({ bufferView: accessors.length, componentType: wide ? 5125 : 5123, count: 6 * Q, type: "SCALAR" });
+  const title = String(name), sc = 2 / S;
+  const json = {
+    asset: { version: "2.0", generator: "ifs-testbed sol-v4 tower contact sheet" },
+    scene: 0,
+    scenes: [{ name: title, nodes: [0] }],
+    nodes: [{ name: title, mesh: 0, scale: [sc, sc, sc], translation: [-1, -1, -1],
+              extras: Object.assign({ side: S, form: GLB_FORMS[normals ? 0 : 1], colour: "gamut, rgb = (xyz + 1) / 2 in sRGB" }, extras) }],
+    meshes: [{ name: title, primitives: [{ attributes, indices: accessors.length - 1, material: 0, mode: 4 }] }],
+    // glTF's default material is fully metallic, which draws vertex colours nearly black.
+    materials: [{ name: "gamut", pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 1 } }],
+    buffers: [{ byteLength: binLen }],
+    bufferViews, accessors
+  };
+  const text = new TextEncoder().encode(JSON.stringify(json)), jl = pad4(text.length);
+  const total = 12 + 8 + jl + 8 + binLen, bytes = new Uint8Array(total), dv = new DataView(bytes.buffer);
+  dv.setUint32(0, 0x46546c67, true); dv.setUint32(4, 2, true); dv.setUint32(8, total, true);   // "glTF", 2
+  dv.setUint32(12, jl, true); dv.setUint32(16, 0x4e4f534a, true);                                // "JSON"
+  bytes.set(text, 20); bytes.fill(0x20, 20 + text.length, 20 + jl);
+  dv.setUint32(20 + jl, binLen, true); dv.setUint32(24 + jl, 0x004e4942, true);                  // "BIN\0"
+  let at = 28 + jl;
+  arrays.forEach((a, k) => {
+    bytes.set(new Uint8Array(a.buffer, a.byteOffset, a.byteLength), at + bufferViews[k].byteOffset);
+  });
+  return { bytes, quads: Q, voxels: xyz.length / 3, vertices: nv, normals };
 }
 
 /* ---- permalink: the rule stack is only 64 bits per level -----------------
@@ -1537,6 +1662,11 @@ function main(){
   const SEED_ROWS  = 12;
   const GUTTER_L = 104, GUTTER_T = 26, PAD = 10, GAP = 3;
   const OBJ_CAP = 40000;
+  // A .glb is binary and shares vertices, so it takes towers 6.5x the OBJ's
+  // cap. The bound is memory: at 2^18 voxels the worst tower (every voxel
+  // alone, six faces) is 6.3M vertices in the index Map, under V8's 2^24.
+  const GLB_CAP = 1 << 18;
+  let glbForm = 0;                                  // GLB_FORMS: m toggles
 
   let axis = 0, depthMode = 0, densityIdx = 3, fieldMode = 0;
   // LMAX 5 is side 1024, the nearest radix-4 match to v3's default (L=6, side 729).
@@ -1814,6 +1944,7 @@ function main(){
           ? showToast("automaton rows have no rule-stack encoding")
           : copyAs(permalinkFor(encodeStack(A.rules, A.L)), "permalink")],
       ["export .obj",     () => exportOBJ()],
+      ["export .glb",     () => exportGLB()],
       ["export .png",     () => exportPNG()]
     ];
     menu.innerHTML = `<div class="hdr">${A.label}</div>`;
@@ -1838,14 +1969,23 @@ function main(){
       showToast(`tower_${stamp()}.png`);
     }, "image/png");
   }
-  function exportOBJ(){
+  // The cell an export reads, or null with a toast saying why not.
+  function exportable(cap){
     const A = activeStack();
-    if (!A) return showToast("hover or isolate a cell first");
-    if (A.row && (A.row.planes || A.row.graph))
-      return showToast("obj/permalink encode rule stacks only \u2014 this row is an automaton");
+    if (!A){ showToast("hover or isolate a cell first"); return null; }
+    if (A.row && (A.row.planes || A.row.graph)){
+      showToast("obj/glb/permalink encode rule stacks only \u2014 this row is an automaton"); return null;
+    }
     const voxels = voxelCount(A.rules, A.L);
-    if (!(voxels <= OBJ_CAP))
-      return showToast(`${bigNum(voxels)} voxels exceeds the ${OBJ_CAP.toLocaleString("en-US")} cap`);
+    if (!(voxels <= cap)){
+      showToast(`${bigNum(voxels)} voxels exceeds the ${cap.toLocaleString("en-US")} cap`); return null;
+    }
+    if (!voxels){ showToast("no voxels to export"); return null; }
+    return A;
+  }
+  function exportOBJ(){
+    const A = exportable(OBJ_CAP);
+    if (!A) return;
     const res = encodeOBJ(A.rules, A.L, [
       `# tower ${A.label}`,
       `# levels ${A.L}   side ${Math.pow(RADIX, A.L)}   k ${popcount(stackMask(A.rules, 0))}`,
@@ -1854,6 +1994,16 @@ function main(){
     if (!res) return showToast("voxel cap hit during enumeration");
     download(new Blob([res.text], { type:"text/plain" }), `${A.label}_${stamp()}.obj`);
     showToast(`${res.voxels.toLocaleString("en-US")} voxels, ${res.quads.toLocaleString("en-US")} quads`);
+  }
+  function exportGLB(){
+    const A = exportable(GLB_CAP);
+    if (!A) return;
+    const res = encodeGLB(A.rules, A.L, { normals: glbForm === 0, cap: GLB_CAP, name: A.label,
+      extras: { tower: A.label, levels: A.L, k: popcount(stackMask(A.rules, 0)), stack: encodeStack(A.rules, A.L) } });
+    if (!res) return showToast("voxel cap hit during enumeration");
+    download(new Blob([res.bytes], { type:"model/gltf-binary" }), `${A.label}_${stamp()}.glb`);
+    showToast(`${res.voxels.toLocaleString("en-US")} voxels, ${res.quads.toLocaleString("en-US")} quads, ` +
+              `${res.vertices.toLocaleString("en-US")} vertices, ${(res.bytes.length / 1024).toFixed(0)} KB (${GLB_FORMS[glbForm]})`);
   }
   function exportJSON(){
     const doc = {
@@ -1910,6 +2060,8 @@ function main(){
     R.push("<span class='sec'>--- EXPORT ---</span>");
     R.push(".png / .json".padEnd(27) + "y/j");
     R.push(".obj  selected".padEnd(27) + "o");
+    R.push(".glb  selected".padEnd(27) + "b");
+    R.push("glb".padEnd(9) + GLB_FORMS[glbForm].padEnd(18) + "m");
     R.push("<span class='sec'>right-click to copy stack</span>");
 
     const t = zoom || sel;
@@ -2009,6 +2161,8 @@ function main(){
         rerun(); return;
       case "y": exportPNG(); return;
       case "o": exportOBJ(); return;
+      case "b": exportGLB(); return;
+      case "m": glbForm = (glbForm + 1) % GLB_FORMS.length; paintHud(); return;
       case "j": exportJSON(); return;
     }
   });
